@@ -437,6 +437,9 @@ class App:
         self.last_log: LogSession | None = None
         # PIDs ya terminados por esta TUI: no se readoptan como "externos".
         self._terminated_pids: set[int] = set()
+        # La comprobación de dependencias de un Space lanza un intérprete:
+        # cachearla evita subprocess.run() en cada render() (congelaba el TUI).
+        self._space_check: dict[str, tuple[float, bool, str]] = {}
 
     # -- base de datos JSON -------------------------------------------------
 
@@ -1017,9 +1020,11 @@ class App:
         path = self.base / "models" / choice
         return path if path.is_file() else None
 
-    def build_command(self, model: ModelInfo, cfg: dict[str, Any]) -> list[str]:
+    def build_command(
+        self, model: ModelInfo, cfg: dict[str, Any], *, check_deps: bool = True,
+    ) -> list[str]:
         if model.kind == "space":
-            return self.build_space_command(model, cfg)
+            return self.build_space_command(model, cfg, check_deps=check_deps)
         if not self.cli_bin.is_file() and not self.server_bin.is_file():
             raise ValueError(f"No se encontraron binarios en {self.bin_dir}")
 
@@ -1128,23 +1133,44 @@ class App:
                     raise ValueError(f"Args extra inválidos: {exc}") from exc
         return args
 
-    def build_space_command(self, model: ModelInfo, cfg: dict[str, Any]) -> list[str]:
+    def _space_deps_error(self, python: str) -> str | None:
+        """Comprueba dependencias con caché y timeout; nunca dentro de render()."""
+        now = time.monotonic()
+        cached = self._space_check.get(python)
+        if cached is not None and now - cached[0] < 60:
+            return cached[1] or None
+        try:
+            check = subprocess.run(
+                [python, "-c", "import spaces, gradio, diffusers"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=8,
+            )
+            detail = (check.stderr or check.stdout).strip().splitlines()
+            error = (
+                f"Faltan dependencias del Space: {detail[-1] if detail else 'no disponibles'} "
+                "(pulsa i para instalarlas)"
+                if check.returncode != 0 else ""
+            )
+        except subprocess.TimeoutExpired:
+            error = "La comprobación de dependencias del Space tardó demasiado (pulsa i)"
+        self._space_check[python] = (now, error)
+        return error or None
+
+    def build_space_command(
+        self, model: ModelInfo, cfg: dict[str, Any], *, check_deps: bool = True,
+    ) -> list[str]:
         python = str(cfg.get("python") or self.default_python).strip()
         if python != "python3" and not Path(python).is_file():
             raise ValueError(f"No existe el intérprete: {python}")
         app_file = (model.path.parent / str(cfg.get("space_app") or "app.py")).resolve()
         if not app_file.is_file():
             raise ValueError(f"No existe el fichero: {app_file}")
-        check = subprocess.run(
-            [python, "-c", "import spaces, gradio, diffusers"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if check.returncode != 0:
-            detail = (check.stderr or check.stdout).strip().splitlines()
-            last = detail[-1] if detail else "dependencias no disponibles"
-            raise ValueError(f"Faltan dependencias del Space: {last} (pulsa i para instalarlas)")
+        if check_deps:
+            error = self._space_deps_error(python)
+            if error:
+                raise ValueError(error)
         args = [python, str(app_file)]
         extra = str(cfg.get("extra") or "").strip()
         if self.param_enabled(cfg, "extra") and extra:
@@ -1204,6 +1230,7 @@ class App:
             input("Pulsa Enter para volver al menú...")
         except (EOFError, KeyboardInterrupt):
             pass
+        self._space_check.pop(python, None)  # pip pudo instalar lo que faltaba
         self.init_curses()
 
     # -- visor de log -------------------------------------------------------
@@ -1268,6 +1295,53 @@ class App:
             curses.flushinp()
         except curses.error:
             pass
+
+    @staticmethod
+    def _csi_key(code: int) -> int:
+        return {
+            ord("A"): curses.KEY_UP, ord("B"): curses.KEY_DOWN,
+            ord("C"): curses.KEY_RIGHT, ord("D"): curses.KEY_LEFT,
+            ord("H"): curses.KEY_HOME, ord("F"): curses.KEY_END,
+        }.get(code, -1)
+
+    def get_key(self, restore_timeout: int = -1, screen: Any = None) -> int:
+        """Lee una tecla reconstruyendo flechas que curses no decodifica.
+
+        En modo raw, algunos terminales envían `\\E[A` en vez de `\\EOA`; curses
+        devuelve entonces 27, 91, 65 por separado y el 27 se interpretaba como
+        Esc (diálogo de salida). Aquí se arma la secuencia CSI/SS3 completa.
+        """
+        std = screen if screen is not None else self.stdscr
+        if std is None:
+            return -1
+        key = std.getch()
+        if key != 27:
+            return key
+        std.timeout(40)
+        try:
+            first = std.getch()
+            if first == -1:
+                return 27
+            if first in (91, 79):  # '[' = CSI, 'O' = SS3
+                second = std.getch()
+                if second == -1:
+                    return 27
+                mapped = self._csi_key(second)
+                if mapped != -1:
+                    return mapped
+                if first == 91:
+                    std.getch()  # '~' de las teclas de función numéricas
+                    if second in (ord("1"), ord("7")):
+                        return curses.KEY_HOME
+                    if second in (ord("4"), ord("8")):
+                        return curses.KEY_END
+                    if second == ord("5"):
+                        return curses.KEY_PPAGE
+                    if second == ord("6"):
+                        return curses.KEY_NPAGE
+            return 27
+        finally:
+            std.timeout(restore_timeout)
 
     def _show_stopping(self, session: LogSession, reason: str) -> None:
         """Registra y dibuja el aviso ANTES de bloquear en systemctl stop."""
@@ -1694,7 +1768,7 @@ class App:
                     session.scroll = min(max(0, session.scroll), max(0, n_lines - body_h))
 
                 self._render_log_view(std, session, state)
-                key = std.getch()
+                key = self.get_key(LOG_TICK_MS)
                 if key == curses.KEY_RESIZE:
                     curses.update_lines_cols()
                     continue
@@ -1843,6 +1917,9 @@ class App:
     # -- curses -------------------------------------------------------------
 
     def init_curses(self) -> None:
+        # Con raw(), un Esc aislado tarda ESCDELAY (1 s por defecto) en
+        # entregarse: 25 ms basta y evita la sensación de teclado bloqueado.
+        os.environ.setdefault("ESCDELAY", "25")
         self.stdscr = curses.initscr()
         curses.noecho()
         # raw() entrega Ctrl+C como código 3 al visor; con cbreak() el
@@ -1917,7 +1994,9 @@ class App:
         cfg = self.config_for(self.model)
         self.field_index = min(self.field_index, len(self.visible_fields()) - 1)
         env = self.build_env(cfg)
-        cmd = self.command_str(self.build_command(self.model, cfg), env) if self.models else ""
+        cmd = self.command_str(
+            self.build_command(self.model, cfg, check_deps=False), env,
+        ) if self.models else ""
 
         n_models = sum(1 for m in self.models if m.kind == "model")
         self.put(std, 0, 1, " AX.IA  ·  llama.cpp TUI ", self.color(2, curses.A_BOLD))
@@ -2070,7 +2149,7 @@ class App:
         win.refresh()
         try:
             while True:
-                key = win.getch()
+                key = self.get_key(-1, screen=win)
                 if key == curses.KEY_RESIZE:
                     continue
                 break
@@ -2119,7 +2198,7 @@ class App:
             self.put(win, i + 1, 2, line)
         self.put(win, height - 1, 2, " Pulsa cualquier tecla para cerrar ", self.color(1))
         win.refresh()
-        win.getch()
+        self.get_key(-1, screen=win)
 
     def show_help(self) -> None:
         self.modal("Ayuda", [
@@ -2171,7 +2250,9 @@ class App:
     def show_preview(self) -> None:
         cfg = self.config_for(self.model)
         try:
-            cmd = self.command_str(self.build_command(self.model, cfg), self.build_env(cfg))
+            cmd = self.command_str(
+                self.build_command(self.model, cfg, check_deps=False), self.build_env(cfg),
+            )
         except ValueError as exc:
             self.msg = str(exc)
             return
@@ -2300,7 +2381,7 @@ class App:
                 self._adopt_systemd_session()
                 self._adopt_external_process()
                 self.render()
-                key = self.stdscr.getch() if self.stdscr else -1
+                key = self.get_key(-1)
                 if key in (ord("q"), 27):
                     # q y Esc piden confirmación; Ctrl+C sigue saliendo de golpe.
                     if self.confirm("¿Salir de Ax.ia?"):

@@ -64,7 +64,9 @@ como servicio, `s` lanza directo sin servicio, `Espacio` cambia valores,
 comando, `v` abre el visor de log, `i` instala dependencias del Space, `?` ayuda
 y `q` (o `Esc`) pide confirmación antes de salir: si confirmas, la pantalla se
 limpia y queda el mensaje `Fin de impresión` (guiño a Tron). `Ctrl+C` en el menú
-sale sin confirmar; en el visor de log termina el proceso.
+sale sin confirmar; en el visor de log termina el proceso. Las flechas se
+reconstruyen aunque tu terminal envíe `ESC [ A` en vez de `ESC O A`, así que
+avanzan de uno en uno sin abrir el diálogo de salida ni quedar teclas encoladas.
 
 ### Columnas del panel de modelos
 
