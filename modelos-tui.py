@@ -103,6 +103,7 @@ class LogSession:
     rc: int | None = None
     ended_logged: bool = False
     interrupted: bool = False
+    stopping: bool = False
     follow: bool = True
     scroll: int = 0
     kill_at: float | None = None
@@ -1260,8 +1261,36 @@ class App:
         subprocess.call(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.service_active = self._service_is_active()
 
-    def _terminate_log_process(self, session: LogSession) -> None:
+    @staticmethod
+    def _flush_typeahead() -> None:
+        """Descarta las teclas acumuladas mientras se esperaba a systemd."""
+        try:
+            curses.flushinp()
+        except curses.error:
+            pass
+
+    def _show_stopping(self, session: LogSession, reason: str) -> None:
+        """Registra y dibuja el aviso ANTES de bloquear en systemctl stop."""
+        with session.lock:
+            session.lines.append(f"[{reason}: cerrando el servicio/modelo...]")
+            session.follow = True
+            n_lines = len(session.lines)
+        std = self.stdscr
+        if std is None:
+            return
+        h, _ = std.getmaxyx()
+        session.scroll = max(0, n_lines - max(1, h - 4))
+        self._render_log_view(std, session, "DETENIENDO...")
+        std.refresh()
+
+    def _terminate_log_process(
+        self, session: LogSession, reason: str = "Ctrl+C recibido",
+    ) -> None:
         session.interrupted = True
+        if session.stopping:
+            return
+        session.stopping = True
+        self._show_stopping(session, reason)
         pid = self._session_pid(session)
         if self._session_alive(session):
             managed = self._service_pids()
@@ -1279,6 +1308,8 @@ class App:
             except (OSError, ValueError):
                 pass
         session.kill_at = None
+        # Las pulsaciones hechas durante la espera no deben filtrarse al menú.
+        self._flush_typeahead()
 
     def _kill_log_process(self, session: LogSession) -> None:
         pid = self._session_pid(session)
@@ -1302,12 +1333,40 @@ class App:
                 pass
         session.kill_at = None
 
+    @staticmethod
+    def _close_reader(session: LogSession) -> None:
+        """Cierra el lector (journalctl/pipe) para no dejar procesos sueltos."""
+        proc = session.proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.send_signal(signal.SIGINT)
+            except (OSError, ValueError):
+                pass
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    pass
+        reader = session.reader
+        if (
+            reader is not None and reader.is_alive()
+            and reader is not threading.current_thread()
+        ):
+            reader.join(timeout=1)
+
     def _refresh_active_log(self) -> None:
         """Deja de considerar activo un proceso que ya ha muerto."""
         session = self.active_log
         if session is None:
             return
         if not self._session_alive(session):
+            self._close_reader(session)
             if session.rc is None:
                 session.rc = (
                     session.proc.returncode
@@ -1401,7 +1460,7 @@ class App:
         etiqueta: str | None = None
         if session is not None and self._session_alive(session):
             etiqueta = session.label
-            self._terminate_log_process(session)
+            self._terminate_log_process(session, reason="Cerrando modelo anterior")
             if session.proc is not None:
                 try:
                     session.proc.wait(timeout=3)
@@ -1613,8 +1672,7 @@ class App:
                     rc = proc.returncode if proc is not None else None
                     if rc is None:
                         rc = 130 if session.interrupted else 0
-                    if session.reader is not None:
-                        session.reader.join(timeout=0.2)
+                    self._close_reader(session)
                     with session.lock:
                         session.rc = rc
                         session.ended_logged = True
@@ -1682,6 +1740,7 @@ class App:
                     session.follow = True
         finally:
             std.timeout(-1)
+            self._flush_typeahead()
             std.clear()
             std.refresh()
 
