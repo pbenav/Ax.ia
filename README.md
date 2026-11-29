@@ -77,9 +77,10 @@ Al lanzar un modelo se abre a pantalla completa: `↑↓` y `PgUp/PgDn` desplaza
 `Inicio/Fin` van a los extremos, `f` sigue/deja de seguir, `c` limpia el buffer,
 `Ctrl+C` termina el proceso y `q` vuelve al menú dejándolo activo. El buffer
 conserva 5000 líneas.
-Desde el menú, `v` (o `V`) reabre el log activo; si el proceso ya terminó, abre
-el último log. La ayuda siempre muestra esa tecla, aunque haya un mensaje de
-error en pantalla.
+Desde el menú de modelos, `Enter` (o `v`/`V`) reabre el log del modelo
+seleccionado, esté activo o ya cerrado. Para lanzar un modelo distinto, mueve la
+selección a ese modelo y pulsa `Enter` (vía servicio) o `s` (directo). La ayuda
+siempre muestra esas teclas, aunque haya un mensaje de error en pantalla.
 
 Si un servidor o Space quedó arrancado por una TUI anterior, la TUI lo detecta
 como **proceso externo**: muestra su PID real y permite terminarlo con `Ctrl+C`.
@@ -139,7 +140,7 @@ de cada modelo ya guarda la configuración estable:
 | --- | ---: | ---: | --- | ---: | ---: |
 | Meta-Llama-3.1-8B-Instruct-Q4_K_M | 999 | 8192 | q4_0 | ~1400 | ~26 |
 | Nemotron-3.5-Bolt-E4B Q5_K_XL | 999 | 32768 | q4_0 | ~1890 | ~31 |
-| DeepSeek-Coder-V2-Lite IQ4_NL | 14 | 16384 | q4_0 | ~540 | ~32 |
+| DeepSeek-Coder-V2-Lite IQ4_NL | 14 | 16384 | q4_0 | ~525 | ~26 |
 | Qwen2.5-Coder-32B IQ4_NL | 18 | 4096 | q8_0 | ~230 | ~1,9 |
 | Gemma-3-27B IT IQ4_NL | 18 | 8192 | q8_0 | ~270 | ~2,2 |
 | Gemma-4-E4B IT IQ4_XS | 999 | 8192 | f16 | ~2320 | ~49 |
@@ -151,6 +152,14 @@ Los modelos grandes IQ4_NL no caben completos en 6 GB: 12-18 capas en GPU es
 el máximo estable y el resto se ejecuta en CPU. Por eso su generación es mucho
 más lenta que la de los modelos de 8B. `ngl` más alto o dos slots (`-np 2`)
 provocan `cudaMalloc failed`; los perfiles ya evitan ambos casos.
+
+**DeepSeek-Coder-V2-Lite (16B MoE)**: las cifras de la tabla son con prompt
+corto. Como 13 capas quedan en CPU, la atención sobre un historial largo
+degrada mucho el render: medidas reales con `t/tb 16` son ~26 tok/s con 650
+tokens de prompt, ~15 con 4000 y ~6 con 10000. Subir `ngl` a 16 con `ctx
+16384` hace OOM, y `-ncmoe` (expertos en CPU, toda la atención en GPU) es aún
+más lento con historial largo (~9-10). Para conversaciones largas en esta GPU
+son mejores Gemma-4-E4B (~49 tok/s) o Meta-Llama-3.1-8B (~26).
 
 Los nueve GGUF y el Space se validaron lanzando su comando real y haciendo una
 petición HTTP: todos responden texto, y Nemotron, Qwen3.5-MTP y Qwen3.6 también

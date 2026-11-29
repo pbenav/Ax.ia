@@ -255,13 +255,18 @@ def base_config(model: ModelInfo, mmproj_names: list[str]) -> dict[str, Any]:
             "extra": "--no-mmproj-offload",
         })
     elif "deepseek" in model.name.lower():
-        # El checkpoint IQ4_NL mide ~8,4 GB: 15 capas arrancan, pero 16
-        # agotan los 184 MiB de compute buffer y terminan en cudaMalloc
-        # failed + SEGV. 14 deja margen estable sin -cmoe.
+        # El checkpoint IQ4_NL mide ~8,4 GB: con ctx 16384, 15 capas agotan
+        # los 184 MiB de compute buffer y terminan en cudaMalloc failed +
+        # SEGV. 14 deja margen estable. Las 13 capas que quedan en CPU son
+        # muy sensibles al número de hilos: 16/16 rinden ~15 tok/s con un
+        # prompt de 4000 tokens frente a ~12 con 7/6. -ncmoe es PEOR con
+        # historial largo (los expertos en CPU dominan).
         cfg.update({
             "mode": "server",
             "ctx": "16384",
             "ngl": "14",
+            "threads": "16",
+            "threads_batch": "16",
             "parallel": "1",
             "cache_k": "q4_0",
             "cache_v": "q4_0",
@@ -1680,6 +1685,13 @@ class App:
             std.clear()
             std.refresh()
 
+    def _enter_reopens_log(self) -> bool:
+        """Enter en Modelos reabre el log del modelo seleccionado, si existe."""
+        session = self.active_log or self.last_log
+        if session is None:
+            return False
+        return self.model.name in session.label or session.label == USER_SERVICE
+
     def show_active_log(self) -> None:
         self._refresh_active_log()
         session = self.active_log or self.last_log
@@ -1690,9 +1702,9 @@ class App:
         rc = self._log_viewer(session)
         self._refresh_active_log()
         if was_active and self._active_child_alive():
-            self.msg = f"{session.label}: proceso activo; pulsa v para volver al log"
+            self.msg = f"{session.label}: proceso activo; pulsa Enter/v para volver al log"
         else:
-            self.msg = f"{session.label}: log cerrado (código {rc})"
+            self.msg = f"{session.label}: log cerrado (código {rc}); Enter/v lo reabre"
 
     def _run_via_user_service(
         self, model: ModelInfo, args: list[str], env: dict[str, str] | None,
@@ -1716,7 +1728,7 @@ class App:
         still_alive = self._active_child_alive()
         self._refresh_active_log()
         if still_alive:
-            self.msg = f"{model.name}: servicio activo; pulsa v para volver al log"
+            self.msg = f"{model.name}: servicio activo; pulsa Enter/v para volver al log"
         else:
             self.msg = f"{model.name}: servicio terminado (código {rc})"
         return rc
@@ -1952,9 +1964,12 @@ class App:
                 self.put(op, row + 1, 5, field.label, self.color(2, curses.A_BOLD))
 
         if self.active_log is not None or self.last_log is not None:
-            log_key = "v=VOLVER AL LOG" if self._active_child_alive() else "v=VER ÚLTIMO LOG"
+            log_key = (
+                "Enter/v=VOLVER AL LOG" if self._active_child_alive()
+                else "Enter/v=VER ÚLTIMO LOG"
+            )
             help_line = (
-                f"{log_key}  ↑↓=mover  Tab=panel  Enter=servicio  s=directo  "
+                f"{log_key}  ↑↓=mover  Tab=panel  Enter=otro modelo  s=directo  "
                 "e=on/off  p=ver  ?=ayuda  q=salir"
             )
         else:
@@ -2051,7 +2066,8 @@ class App:
             "",
             "Tab .......... cambia entre panel Modelos y Opciones",
             "↑ ↓ / j k .... mueve la selección del panel activo",
-            "Enter ........ en Modelos lanza vía systemctl; en Opciones edita",
+            "Enter ........ en Modelos reabre el log del modelo elegido; si",
+            "               eliges otro modelo, lo lanza vía systemctl; en Opciones edita",
             "s ............ lanza directo, sin servicio (solo esta sesión)",
             "Espacio / → .. cambia perfiles y valores de listas/sí-no",
             "e ............ activa/desactiva el parámetro (se omite del comando)",
@@ -2059,7 +2075,7 @@ class App:
             "d ............ borra el perfil activo",
             "r ............ restablece los valores del perfil activo",
             "p ............ muestra el comando completo",
-            "v ............ abre el visor de log del proceso activo/último",
+            "v ............ abre el visor de log activo/último (como Enter)",
             "i ............ instala dependencias del Space (pip)",
             "q / Esc ...... sale de la TUI",
             "",
@@ -2240,7 +2256,12 @@ class App:
                 elif key in (ord(" "),):
                     self.cycle()
                 elif key in (ord("\n"), curses.KEY_ENTER, 10, 13):
-                    self.edit_current(use_service=True)
+                    # Tras volver del visor, Enter reabre el log del modelo
+                    # seleccionado. Si se ha movido a otro modelo, lanza ese.
+                    if self.pane == "models" and self._enter_reopens_log():
+                        self.show_active_log()
+                    else:
+                        self.edit_current(use_service=True)
                 elif key == ord("s"):
                     self.edit_current(use_service=False)
                 elif key == ord("p"):
