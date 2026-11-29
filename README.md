@@ -62,7 +62,9 @@ Teclas principales: `Tab` cambia de panel, `↑↓/j k` mueve, `Enter` edita o l
 como servicio, `s` lanza directo sin servicio, `Espacio` cambia valores,
 `e` activa/desactiva un parámetro, `n/d/r` gestionan perfiles, `p` muestra el
 comando, `v` abre el visor de log, `i` instala dependencias del Space, `?` ayuda
-y `q` sale.
+y `q` (o `Esc`) pide confirmación antes de salir: si confirmas, la pantalla se
+limpia y queda el mensaje `Fin de impresión` (guiño a Tron). `Ctrl+C` en el menú
+sale sin confirmar; en el visor de log termina el proceso.
 
 ### Columnas del panel de modelos
 

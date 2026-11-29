@@ -1813,6 +1813,13 @@ class App:
             self.stdscr = None
 
     @staticmethod
+    def print_fin_de_impresion() -> None:
+        """Pantalla limpia y despedida final estilo Tron tras confirmar salida."""
+        sys.stdout.write("\033[2J\033[H")
+        sys.stdout.write("Fin de impresión\n")
+        sys.stdout.flush()
+
+    @staticmethod
     def put(win: Any, y: int, x: int, text: str, attr: int = 0) -> None:
         try:
             max_y, max_x = win.getmaxyx()
@@ -2077,7 +2084,7 @@ class App:
             "p ............ muestra el comando completo",
             "v ............ abre el visor de log activo/último (como Enter)",
             "i ............ instala dependencias del Space (pip)",
-            "q / Esc ...... sale de la TUI",
+            "q / Esc ...... pide confirmación para salir (s=salir)",
             "",
             "VISOR DE LOG (al lanzar un modelo):",
             "↑ ↓ .......... una línea; PgUp/PgDn .... una página",
@@ -2227,6 +2234,7 @@ class App:
         self.init_curses()
         self._adopt_systemd_session()
         self._adopt_external_process()
+        confirmed_quit = False
         try:
             while True:
                 self._refresh_active_log()
@@ -2234,7 +2242,13 @@ class App:
                 self._adopt_external_process()
                 self.render()
                 key = self.stdscr.getch() if self.stdscr else -1
-                if key in (ord("q"), 27, 3):
+                if key in (ord("q"), 27):
+                    # q y Esc piden confirmación; Ctrl+C sigue saliendo de golpe.
+                    if self.confirm("¿Salir de Ax.ia?"):
+                        confirmed_quit = True
+                        break
+                    continue
+                if key == 3:
                     break
                 if key == curses.KEY_RESIZE:
                     curses.update_lines_cols()
@@ -2286,6 +2300,8 @@ class App:
             pass
         finally:
             self.deinit()
+        if confirmed_quit:
+            self.print_fin_de_impresion()
         return 0
 
 
