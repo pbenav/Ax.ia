@@ -1915,14 +1915,16 @@ class App:
             std.refresh()
 
     def _enter_reopens_log(self) -> bool:
-        """Enter en Modelos reabre el log del modelo seleccionado, si existe."""
-        session = self.active_log or self.last_log
-        if session is None:
+        """Enter reabre el log solo si ese modelo sigue activo.
+
+        Si el proceso terminó, Enter debe volver a lanzarlo; para consultar el
+        log cerrado está `v`. Así se evita el "Enter no hace nada" tras matar
+        un modelo: antes se reabría el visor del proceso ya terminado.
+        """
+        session = self.active_log
+        if session is None or session.label != self.model.name:
             return False
-        # Igualdad exacta: un nombre genérico (ax-ia-model.service) o un
-        # modelo parecido no debía hacer que Enter reabriera el log viejo
-        # en vez de lanzar el modelo seleccionado.
-        return session.label == self.model.name
+        return self._session_alive(session)
 
     def show_active_log(self) -> None:
         self._refresh_active_log()
@@ -1936,7 +1938,7 @@ class App:
         if was_active and self._active_child_alive():
             self.msg = f"{session.label}: proceso activo; pulsa Enter/v para volver al log"
         else:
-            self.msg = f"{session.label}: log cerrado (código {rc}); Enter/v lo reabre"
+            self.msg = f"{session.label}: terminado (código {rc}); Enter lo relanza, v ve el log"
 
     def _run_via_user_service(
         self, model: ModelInfo, args: list[str], env: dict[str, str] | None,
@@ -2215,7 +2217,7 @@ class App:
         if self.active_log is not None or self.last_log is not None:
             log_key = (
                 "Enter/v=VOLVER AL LOG" if self._active_child_alive()
-                else "Enter/v=VER ÚLTIMO LOG"
+                else "Enter=RELANZAR  v=VER ÚLTIMO LOG"
             )
             help_line = (
                 f"{log_key}  ↑↓=mover  Tab=panel  Enter=otro modelo  s=directo  "
@@ -2315,8 +2317,8 @@ class App:
             "",
             "Tab .......... cambia entre panel Modelos y Opciones",
             "↑ ↓ / j k .... mueve la selección del panel activo",
-            "Enter ........ en Modelos reabre el log del modelo elegido; si",
-            "               eliges otro modelo, lo lanza vía systemctl; en Opciones edita",
+            "Enter ........ en Modelos reabre el log si ese modelo SIGUE ACTIVO;",
+            "               si terminó, lo relanza; en Opciones edita el valor",
             "s ............ lanza directo, sin servicio (solo esta sesión)",
             "Espacio / → .. cambia perfiles y valores de listas/sí-no",
             "e ............ activa/desactiva el parámetro (se omite del comando)",

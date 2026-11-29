@@ -84,10 +84,11 @@ antes de esperar a `systemctl`, para que no parezca colgado; descarta las teclas
 acumuladas durante la espera y cierra el lector del log al terminar (no quedan
 procesos `journalctl` sueltos). `q` vuelve al menú dejando el proceso activo. El
 buffer conserva 5000 líneas.
-Desde el menú de modelos, `Enter` (o `v`/`V`) reabre el log del modelo
-seleccionado, esté activo o ya cerrado. Para lanzar un modelo distinto, mueve la
-selección a ese modelo y pulsa `Enter` (vía servicio) o `s` (directo). La ayuda
-siempre muestra esas teclas, aunque haya un mensaje de error en pantalla.
+Desde el menú de modelos, `Enter` reabre el log **solo si ese modelo sigue
+activo**; si ya terminó, `Enter` lo relanza (vía servicio). `v`/`V` abre el log,
+esté activo o cerrado. Para lanzar un modelo distinto, mueve la selección a ese
+modelo y pulsa `Enter` (vía servicio) o `s` (directo). La ayuda siempre muestra
+esas teclas, aunque haya un mensaje de error en pantalla.
 
 Al sustituir un modelo se cierran también los **procesos asociados** que él
 lanzó: antes de señalizar al padre se capturan sus descendientes (aunque usen
