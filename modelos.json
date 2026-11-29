@@ -62,7 +62,7 @@
           "mmproj": "off",
           "mode": "server",
           "multiline": true,
-          "ngl": "16",
+          "ngl": "14",
           "no_mmap": true,
           "parallel": "1",
           "port": "11434",

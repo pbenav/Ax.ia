@@ -255,12 +255,13 @@ def base_config(model: ModelInfo, mmproj_names: list[str]) -> dict[str, Any]:
             "extra": "--no-mmproj-offload",
         })
     elif "deepseek" in model.name.lower():
-        # El checkpoint IQ4_NL mide ~8,4 GB: 16 capas sin -cmoe rinden
-        # ~32 tok/s; con -cmoe bajan a ~23 y 99 capas no caben.
+        # El checkpoint IQ4_NL mide ~8,4 GB: 15 capas arrancan, pero 16
+        # agotan los 184 MiB de compute buffer y terminan en cudaMalloc
+        # failed + SEGV. 14 deja margen estable sin -cmoe.
         cfg.update({
             "mode": "server",
             "ctx": "16384",
-            "ngl": "16",
+            "ngl": "14",
             "parallel": "1",
             "cache_k": "q4_0",
             "cache_v": "q4_0",
@@ -574,6 +575,10 @@ class App:
             "Description=Ax.ia - modelo activo (llama.cpp / Space)\n"
             "After=network-online.target\n"
             "Wants=network-online.target\n"
+            # Un modelo que no arranca (p. ej. cudaMalloc failed) no debe
+            # generar reinicios infinitos en el journal.
+            "StartLimitIntervalSec=120\n"
+            "StartLimitBurst=3\n"
             "\n"
             "[Service]\n"
             "Type=simple\n"
@@ -717,6 +722,10 @@ class App:
             self.service_note = note
             self.msg = note
             return defer_if_busy
+        # Un fallo anterior puede dejar la unidad en start-limit-hit; se
+        # limpia antes de cada arranque para que el límite no bloquee al
+        # usuario al probar otro modelo justo después.
+        self._systemctl_user("reset-failed", USER_SERVICE)
         r = self._systemctl_user("enable", USER_SERVICE)
         if r.returncode != 0:
             self.msg = f"No se pudo habilitar {USER_SERVICE}: {r.stderr.strip()}"
@@ -1373,22 +1382,20 @@ class App:
             self.last_log = session
 
     def _confirm_stop_active(self) -> bool:
-        """Evita lanzar dos modelos a la vez desde la TUI."""
+        """Para el modelo anterior sin preguntar antes de lanzar otro.
+
+        La TUI solo admite un modelo activo: al pulsar Enter o s se detiene
+        automáticamente lo que hubiera (servicio de usuario, servicio legacy
+        o proceso externo) y se limpia su sesión de log.
+        """
         self._refresh_active_log()
         self._adopt_systemd_session()
         self._adopt_external_process()
         self._refresh_active_log()
         session = self.active_log
-        service_active = self._user_service_active() or self._system_service_active()
-        if session is None or not self._session_alive(session):
-            if not service_active:
-                return True
-            etiqueta = USER_SERVICE if self._user_service_active() else self.service_name
-            if not self.confirm(f"Servicio activo: {etiqueta} ¿terminarlo?"):
-                return False
-        elif not self.confirm(f"Proceso activo: {session.label} ¿terminarlo?"):
-            return False
-        else:
+        etiqueta: str | None = None
+        if session is not None and self._session_alive(session):
+            etiqueta = session.label
             self._terminate_log_process(session)
             if session.proc is not None:
                 try:
@@ -1408,12 +1415,17 @@ class App:
                         pass
         # Red de seguridad: la sesión podía ser externa y pertenecer al
         # servicio, o el servicio podía estar activo sin sesión adoptada.
-        if self._user_service_active() and not self.stop_user_service():
-            self.msg = f"No se pudo parar {USER_SERVICE}; no se lanza el modelo"
-            return False
+        if self._user_service_active():
+            etiqueta = etiqueta or USER_SERVICE
+            if not self.stop_user_service():
+                self.msg = f"No se pudo parar {USER_SERVICE}; no se lanza el modelo"
+                return False
         if self._system_service_active():
+            etiqueta = etiqueta or self.service_name
             self._stop_system_service()
         self._refresh_active_log()
+        if etiqueta:
+            self.msg = f"Proceso anterior terminado: {etiqueta}"
         return not (self._user_service_active() or self._system_service_active())
 
     def _start_follow_process(
@@ -1555,17 +1567,26 @@ class App:
         self.put(std, h - 2, 1, status, self.color(3))
         if state == "ACTIVO":
             ribbon = (
-                "↑↓=línea  PgUp/PgDn=página  Inicio/Fin  f=seguir  "
+                "↑↓=línea  PgUp/PgDn=página  Inicio/Fin  f=seguir  c=limpiar  "
                 "Ctrl+C=terminar  q=volver (deja el proceso activo)"
             )
         else:
             ribbon = (
-                "↑↓=línea  PgUp/PgDn=página  Inicio/Fin  f=seguir  "
+                "↑↓=línea  PgUp/PgDn=página  Inicio/Fin  f=seguir  c=limpiar  "
                 "Enter/q=volver  Ctrl+C=ya no aplica"
             )
         self.put(std, h - 1, 0, ribbon, self.color(2))
         std.noutrefresh()
         curses.doupdate()
+
+    @staticmethod
+    def _clear_log(session: LogSession) -> None:
+        """Limpia el buffer del visor sin tocar el proceso ni su estado."""
+        with session.lock:
+            session.lines.clear()
+            session.lines.append("[log limpiado]")
+        session.scroll = 0
+        session.follow = True
 
     def _log_viewer(self, session: LogSession) -> int:
         std = self.stdscr
@@ -1631,6 +1652,9 @@ class App:
                     session.follow = not session.follow
                     if session.follow:
                         session.scroll = max(0, n_lines - body_h)
+                    continue
+                if key == ord("c"):
+                    self._clear_log(session)
                     continue
 
                 if key == curses.KEY_UP:
@@ -2043,6 +2067,7 @@ class App:
             "↑ ↓ .......... una línea; PgUp/PgDn .... una página",
             "Inicio/Fin ... primer/último fragmento del buffer",
             "f ............ activa/desactiva 'seguir' el log en tiempo real",
+            "c ............ limpia el buffer del visor (no detiene el proceso)",
             "Ctrl+C ....... SIGINT al proceso; si es servicio, systemctl stop",
             "q / Esc ...... vuelve al menú; el proceso queda activo",
             "Enter ........ vuelve al menú cuando el proceso ha terminado",

@@ -74,8 +74,9 @@ y `q` sale.
 ### Visor de log
 
 Al lanzar un modelo se abre a pantalla completa: `↑↓` y `PgUp/PgDn` desplazan,
-`Inicio/Fin` van a los extremos, `f` sigue/deja de seguir, `Ctrl+C` termina el
-proceso y `q` vuelve al menú dejándolo activo. El buffer conserva 5000 líneas.
+`Inicio/Fin` van a los extremos, `f` sigue/deja de seguir, `c` limpia el buffer,
+`Ctrl+C` termina el proceso y `q` vuelve al menú dejándolo activo. El buffer
+conserva 5000 líneas.
 Desde el menú, `v` (o `V`) reabre el log activo; si el proceso ya terminó, abre
 el último log. La ayuda siempre muestra esa tecla, aunque haya un mensaje de
 error en pantalla.
@@ -99,12 +100,17 @@ directorio y el entorno en `active-model.json` y configura
 `~/.config/systemd/user/ax-ia-model.service`. El servicio se habilita con
 `systemctl --user enable` y, como `loginctl enable-linger` está activo para el
 usuario, vuelve a arrancar solo después de un corte de luz o reinicio. Si el
-proceso muere, `Restart=on-failure` lo relanza en 5 segundos. No hace falta sudo.
+proceso muere, `Restart=on-failure` lo relanza en 5 segundos, con un máximo de
+3 intentos por cada 120 s para no inundar el journal si el modelo no arranca.
+No hace falta sudo.
 
 La TUI reconoce el servicio activo al abrirse: muestra su PID real, lee el log
 con `journalctl --user -u ax-ia-model.service -f` y `Ctrl+C` lo detiene con
-`systemctl --user stop`. Si lanzas otro modelo, se reescribe `active-model.json`
+`systemctl --user stop`. Si lanzas otro modelo, el anterior se termina
+automáticamente (sin diálogo de confirmación), se reescribe `active-model.json`
 y se hace `restart`, así que el cambio queda también para el próximo arranque.
+Antes de cada arranque se limpia `start-limit-hit` (`systemctl --user
+reset-failed`) para que un fallo previo no bloquee el siguiente intento.
 `--ensure-service` (ejecutado por `install.sh`) deja todo preparado sin matar un
 modelo que esté ocupando el puerto: lo habilita y lo arranca cuando está libre.
 
@@ -133,7 +139,7 @@ de cada modelo ya guarda la configuración estable:
 | --- | ---: | ---: | --- | ---: | ---: |
 | Meta-Llama-3.1-8B-Instruct-Q4_K_M | 999 | 8192 | q4_0 | ~1400 | ~26 |
 | Nemotron-3.5-Bolt-E4B Q5_K_XL | 999 | 32768 | q4_0 | ~1890 | ~31 |
-| DeepSeek-Coder-V2-Lite IQ4_NL | 16 | 16384 | q4_0 | ~540 | ~32 |
+| DeepSeek-Coder-V2-Lite IQ4_NL | 14 | 16384 | q4_0 | ~540 | ~32 |
 | Qwen2.5-Coder-32B IQ4_NL | 18 | 4096 | q8_0 | ~230 | ~1,9 |
 | Gemma-3-27B IT IQ4_NL | 18 | 8192 | q8_0 | ~270 | ~2,2 |
 | Gemma-4-E4B IT IQ4_XS | 999 | 8192 | f16 | ~2320 | ~49 |
