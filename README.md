@@ -140,3 +140,7 @@ Los modelos grandes IQ4_NL no caben completos en 6 GB: 12-18 capas en GPU es
 el máximo estable y el resto se ejecuta en CPU. Por eso su generación es mucho
 más lenta que la de los modelos de 8B. `ngl` más alto o dos slots (`-np 2`)
 provocan `cudaMalloc failed`; los perfiles ya evitan ambos casos.
+
+Los ocho GGUF y el Space se validaron lanzando su comando real y haciendo una
+petición HTTP: todos responden texto, y Nemotron, Qwen3.5-MTP y Qwen3.6 también
+responden correctamente a imágenes con su `mmproj`.
