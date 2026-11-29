@@ -1001,6 +1001,159 @@ class App:
         self._save_db()
         self.msg = f"Perfil '{active}' borrado"
 
+    @staticmethod
+    def _mmproj_guess(model: ModelInfo) -> str:
+        return "mmproj-BF16-mtp.gguf" if model.mtp else "mmproj-F32.gguf"
+
+    def _mmproj_names_for(self, model: ModelInfo) -> set[str]:
+        """mmproj que usan los perfiles de un modelo (incluido 'auto')."""
+        names: set[str] = set()
+        entry = self.db["models"].get(model.name, {})
+        for cfg in (entry.get("presets") or {}).values():
+            choice = str(cfg.get("mmproj", "off"))
+            if choice in ("off", ""):
+                continue
+            if choice == "auto":
+                guess = self._mmproj_guess(model)
+                if guess in self.mmproj_names:
+                    names.add(guess)
+            elif choice in self.mmproj_names:
+                names.add(choice)
+        return names
+
+    def _mmproj_shared(self, name: str, excluding: str) -> bool:
+        """Un mmproj compartido no se borra aunque lo use el modelo elegido."""
+        for model in self.models:
+            if model.name != excluding and name in self._mmproj_names_for(model):
+                return True
+        return False
+
+    @staticmethod
+    def _dir_size(path: Path) -> int:
+        total = 0
+        for root, _, files in os.walk(path):
+            for name in files:
+                try:
+                    total += (Path(root) / name).stat().st_size
+                except OSError:
+                    pass
+        return total
+
+    def _deletion_targets(self, model: ModelInfo) -> list[tuple[str, Path, int]]:
+        """Archivos que se borrarán, con su tamaño para el aviso."""
+        targets: list[tuple[str, Path, int]] = []
+
+        def add(label: str, path: Path) -> None:
+            try:
+                size = path.stat().st_size
+            except OSError:
+                size = 0
+            targets.append((label, path, size))
+
+        if model.kind == "space":
+            root = model.path.parent.resolve()
+            spaces_root = (self.base / "spaces").resolve()
+            if root.parent != spaces_root or not root.name:
+                raise ValueError(f"El Space {model.name} está fuera de {spaces_root}")
+            if root.is_symlink():
+                add("enlace del Space", model.path.parent)
+            else:
+                add("carpeta del Space (app, venv…)", root)
+            return targets
+
+        add("GGUF", model.path)
+        partial = Path(str(model.path) + ".incomplete")
+        if partial.exists() or partial.is_symlink():
+            add("descarga incompleta", partial)
+        for name in sorted(self._mmproj_names_for(model)):
+            if not self._mmproj_shared(name, model.name):
+                mmproj = self.base / "models" / name
+                if mmproj.exists() or mmproj.is_symlink():
+                    add(f"mmproj {name}", mmproj)
+        return targets
+
+    def delete_current_model(self) -> None:
+        """Elimina el modelo seleccionado y todo lo que solo él utiliza."""
+        model = self.model
+        try:
+            targets = self._deletion_targets(model)
+        except ValueError as exc:
+            self.msg = str(exc)
+            return
+        if not targets:
+            self.msg = f"No hay archivos que borrar de {model.name}"
+            return
+
+        total = sum(size for _, _, size in targets)
+        detalle = [f"Se borrará {model.name} ({fmt_size(total)}):"]
+        detalle += [f"  {label}: {path.name}" for label, path, _ in targets]
+        detalle.append("No se puede deshacer.")
+        self.modal("Eliminar modelo", detalle)
+        if not self.confirm(f"¿Eliminar {model.name}?"):
+            self.msg = "Borrado cancelado"
+            return
+
+        activo = self._read_active_model() or {}
+        es_activo = (
+            activo.get("model") == model.name
+            or any(
+                sesion is not None and sesion.label == model.name
+                for sesion in (self.active_log, self.last_log)
+            )
+        )
+        if es_activo:
+            self._confirm_stop_active()
+
+        errores: list[str] = []
+        for _, path, _ in targets:
+            try:
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path)
+                elif path.exists() or path.is_symlink():
+                    path.unlink()
+            except OSError as exc:
+                errores.append(f"{path.name}: {exc}")
+        if errores:
+            self.msg = "No se pudo borrar: " + "; ".join(errores[:2])
+            return
+
+        self.db["models"].pop(model.name, None)
+        if self.db.get("last_model") == model.name:
+            self.db["last_model"] = None
+        self._save_db()
+
+        if es_activo:
+            restantes = [m for m in self.models if m is not model]
+            if restantes:
+                otro = restantes[0]
+                cfg = self.config_for(otro)
+                try:
+                    self._write_active_model(
+                        otro, self.build_command(otro, cfg, check_deps=False),
+                        self.build_env(cfg, otro), self.active_preset(otro),
+                    )
+                except (ValueError, OSError):
+                    self.active_path.unlink(missing_ok=True)
+            else:
+                self.active_path.unlink(missing_ok=True)
+
+        borrados = {p.name for _, p, _ in targets if p.name.lower().startswith("mmproj")}
+        self.models.remove(model)
+        self.mmproj_names = [n for n in self.mmproj_names if n not in borrados]
+        self.base_fields = build_fields(self.mmproj_names)
+        self.all_fields = self.base_fields + self.space_fields
+        self.toggleable_keys = list(dict.fromkeys(
+            f.key for f in self.all_fields if f.key not in ("__preset__", "mode")
+        ))
+        if self.models:
+            self.index = min(self.index, len(self.models) - 1)
+            self.db["last_model"] = self.model.name
+            self._save_db()
+        else:
+            self.index = 0
+        self.field_index = 0
+        self.msg = f"{model.name} eliminado ({fmt_size(total)} liberados)"
+
     def reset_preset(self) -> None:
         entry = self.db["models"].setdefault(self.model.name, {})
         presets = entry.setdefault("presets", {})
@@ -2325,6 +2478,8 @@ class App:
             "n ............ crea un perfil nuevo copiando el activo",
             "d ............ borra el perfil activo",
             "r ............ restablece los valores del perfil activo",
+            "x / Supr ..... ELIMINA el modelo: GGUF, .incomplete, perfiles,",
+            "               mmproj no compartidos y, si es Space, su carpeta.",
             "p ............ muestra el comando completo",
             "v ............ abre el visor de log activo/último (como Enter)",
             "i ............ instala dependencias del Space (pip)",
@@ -2540,6 +2695,11 @@ class App:
                     self.reset_preset()
                 elif key == ord("i"):
                     self.install_space_deps()
+                elif key in (ord("x"), ord("X"), curses.KEY_DC):
+                    if self.pane == "models":
+                        self.delete_current_model()
+                    else:
+                        self.msg = "Tab al panel Modelos para eliminar un modelo"
                 elif key == ord("?"):
                     self.show_help()
                 else:

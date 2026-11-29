@@ -60,8 +60,9 @@ Opciones habituales: `--mode`, `--preset`, `--enable`, `--disable`, `--base`,
 
 Teclas principales: `Tab` cambia de panel, `↑↓/j k` mueve, `Enter` edita o lanza
 como servicio, `s` lanza directo sin servicio, `Espacio` cambia valores,
-`e` activa/desactiva un parámetro, `n/d/r` gestionan perfiles, `p` muestra el
-comando, `v` abre el visor de log, `i` instala dependencias del Space, `?` ayuda
+`e` activa/desactiva un parámetro, `n/d/r` gestionan perfiles, `x` (o `Supr`)
+elimina el modelo seleccionado, `p` muestra el comando, `v` abre el visor de
+log, `i` instala dependencias del Space, `?` ayuda
 y `q` (o `Esc`) pide confirmación antes de salir: si confirmas, la pantalla se
 limpia y queda el mensaje `Fin de impresión` (guiño a Tron). `Ctrl+C` en el menú
 sale sin confirmar; en el visor de log termina el proceso. Las flechas se
@@ -74,6 +75,22 @@ avanzan de uno en uno sin abrir el diálogo de salida ni quedar teclas encoladas
   `Qwen3.5-...-MTP.gguf`); `S` = Space Gradio; en blanco = modelo GGUF normal.
 - Última columna: tamaño del archivo (`SPACE` para los Spaces). Los nombres
   largos se recortan con `…` para que no pisen esta columna.
+
+### Eliminar un modelo
+
+`x` (o `Supr`) muestra primero un aviso con todo lo que se va a borrar y luego
+pide confirmación (`s`). Se elimina:
+
+- el `models/<modelo>.gguf` y su descarga parada `<modelo>.gguf.incomplete`;
+- su entrada completa en `modelos.json` (todos sus perfiles);
+- los `mmproj` que use **y que no use ningún otro modelo** (los compartidos se
+  respetan);
+- si el seleccionado es un Space, toda su carpeta `spaces/<nombre>/`, incluido
+  el `venv`;
+- si era el modelo activo, se para el servicio primero y `active-model.json`
+  pasa a apuntar al primer modelo que quede (o se borra si no queda ninguno).
+
+No se puede deshacer. Si el modelo está en marcha, se detiene antes de borrar.
 
 ### Visor de log
 
