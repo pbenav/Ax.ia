@@ -118,3 +118,25 @@ El Space solo necesita cuatro archivos en `ComfyUI/models`: el UNet GGUF, el
 text encoder, el VAE BF16 y el LoRA. Los modelos de Flux, DreamShaper,
 AnimateDiff y el proyector BF16 antiguo se eliminaron por innecesarios; los
 nodos `AnimateDiff-Evolved` y `VideoHelperSuite` tampoco se instalan ya.
+
+### Perfiles medidos en esta GPU
+
+Medido con `llama-bench` (pp512 / tg128, flash-attn on, 7 hilos) sobre la RTX
+1000 Ada de 6 GB. Los valores orientativos son tokens/s; el perfil `default`
+de cada modelo ya guarda la configuración estable:
+
+| Modelo | ngl | ctx | Caché KV | pp512 | tg128 |
+| --- | ---: | ---: | --- | ---: | ---: |
+| Meta-Llama-3.1-8B-Instruct-Q4_K_M | 999 | 8192 | q4_0 | ~1400 | ~26 |
+| Nemotron-3.5-Bolt-E4B Q5_K_XL | 999 | 32768 | q4_0 | ~1890 | ~31 |
+| DeepSeek-Coder-V2-Lite IQ4_NL | 16 | 16384 | q4_0 | ~540 | ~32 |
+| Qwen2.5-Coder-32B IQ4_NL | 18 | 4096 | q8_0 | ~230 | ~1,9 |
+| Gemma-3-27B IT IQ4_NL | 18 | 8192 | q8_0 | ~270 | ~2,2 |
+| Qwen3.5-35B-A3B MTP | 12 | 32768 | q4_0 | ~380 | ~9-12 |
+| Qwen3.5-35B-A3B | 12 | 32768 | q4_0 | ~380 | ~13 |
+| Qwen3.6-35B-A3B | 12 | 32768 | q4_0 | ~380 | ~13 |
+
+Los modelos grandes IQ4_NL no caben completos en 6 GB: 12-18 capas en GPU es
+el máximo estable y el resto se ejecuta en CPU. Por eso su generación es mucho
+más lenta que la de los modelos de 8B. `ngl` más alto o dos slots (`-np 2`)
+provocan `cudaMalloc failed`; los perfiles ya evitan ambos casos.

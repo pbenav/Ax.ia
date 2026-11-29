@@ -204,10 +204,17 @@ def base_config(model: ModelInfo, mmproj_names: list[str]) -> dict[str, Any]:
         "space_env": "",
     }
     if model.mtp:
+        # 35B-A3B con MTP: 12 capas en GPU es el máximo que cabe en 6 GB
+        # cuando el proyector se deja en CPU; 75 daba cudaMalloc failed.
         cfg.update({
-            "ngl": "75",
+            "mode": "server",
+            "ctx": "32768",
+            "ngl": "12",
+            "parallel": "1",
             "cache_k": "q4_0",
             "cache_v": "q4_0",
+            "cpu_moe": False,
+            "extra": "--no-mmproj-offload",
             "spec": "draft-mtp",
             "mmproj": "mmproj-BF16-mtp.gguf" if "mmproj-BF16-mtp.gguf" in mmproj_names else "auto",
         })
@@ -245,8 +252,57 @@ def base_config(model: ModelInfo, mmproj_names: list[str]) -> dict[str, Any]:
             "image_min": "256",
             "extra": "--no-mmproj-offload",
         })
-    elif "qwen3.6" in model.name.lower() and "mmproj-F32.gguf" in mmproj_names:
-        cfg["mmproj"] = "mmproj-F32.gguf"
+    elif "deepseek" in model.name.lower():
+        # El checkpoint IQ4_NL mide ~8,4 GB: 16 capas sin -cmoe rinden
+        # ~32 tok/s; con -cmoe bajan a ~23 y 99 capas no caben.
+        cfg.update({
+            "mode": "server",
+            "ctx": "16384",
+            "ngl": "16",
+            "parallel": "1",
+            "cache_k": "q4_0",
+            "cache_v": "q4_0",
+            "cpu_moe": False,
+        })
+    elif "qwen3.6" in model.name.lower():
+        cfg.update({
+            "mode": "server",
+            "ctx": "32768",
+            "ngl": "12",
+            "parallel": "1",
+            "cache_k": "q4_0",
+            "cache_v": "q4_0",
+            "cpu_moe": False,
+            "mmproj": "mmproj-F32.gguf" if "mmproj-F32.gguf" in mmproj_names else "off",
+            "extra": "--no-mmproj-offload",
+        })
+    elif "qwen3.5" in model.name.lower():
+        cfg.update({
+            "mode": "server",
+            "ctx": "32768",
+            "ngl": "12",
+            "parallel": "1",
+            "cache_k": "q4_0",
+            "cache_v": "q4_0",
+            "cpu_moe": False,
+        })
+    elif "qwen2.5-coder" in model.name.lower():
+        # 32B IQ4_NL: 18 capas en GPU es el máximo estable; más da OOM.
+        cfg.update({
+            "mode": "server",
+            "ctx": "4096",
+            "ngl": "18",
+            "parallel": "1",
+            "cpu_moe": False,
+        })
+    elif "gemma" in model.name.lower():
+        # 27B IQ4_NL: 18 capas y un solo slot; más capas o dos slots dan OOM.
+        cfg.update({
+            "mode": "server",
+            "ctx": "8192",
+            "ngl": "18",
+            "parallel": "1",
+        })
     if cfg["mmproj"] not in ("off", "auto") and cfg["mmproj"] not in mmproj_names:
         cfg["mmproj"] = "off"
     return cfg
@@ -378,7 +434,11 @@ class App:
         cfg["__enabled__"] = list(self.toggleable_keys)
         cfg["python"] = self.default_python
         if model.kind == "space":
-            cfg.update({"host": "0.0.0.0", "port": "7860", "space_app": "app.py"})
+            app_name = "app_lowvram.py" if (model.path.parent / "app_lowvram.py").is_file() else "app.py"
+            cfg.update({"host": "0.0.0.0", "port": "7860", "space_app": app_name})
+            space_python = model.path.parent / "venv" / "bin" / "python"
+            if space_python.is_file():
+                cfg["python"] = str(space_python)
         return cfg
 
     def param_enabled(self, cfg: dict[str, Any], key: str) -> bool:
