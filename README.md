@@ -83,10 +83,14 @@ error en pantalla.
 Si un servidor o Space quedó arrancado por una TUI anterior, la TUI lo detecta
 como **proceso externo**: muestra su PID real y permite terminarlo con `Ctrl+C`.
 No se puede recuperar el log de esa sesión anterior porque el lector murió con
-la TUI que lo creó.
+la TUI que lo creó. Los PIDs ya terminados por la TUI no se readoptan, y los que
+pertenecen al servicio se paran siempre con `systemctl`, nunca con `SIGINT`
+(que, con `Restart=on-failure`, lo relanzaría).
 
-Antes de lanzar cualquier modelo o Space se para `llama-server.service` si está
-activo. Los servidores escuchan en `0.0.0.0` por defecto para acceso desde la LAN.
+Antes de lanzar cualquier modelo o Space se paran **ambos** servicios: el
+heredado `llama-server.service` y `ax-ia-model.service`. Así `s` (lanzamiento
+directo) tampoco deja dos modelos compitiendo por el puerto. Los servidores
+escuchan en `0.0.0.0` por defecto para acceso desde la LAN.
 
 ### Arranque automático con systemctl
 

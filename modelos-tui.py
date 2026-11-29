@@ -428,6 +428,8 @@ class App:
         self.stdscr: Any = None
         self.active_log: LogSession | None = None
         self.last_log: LogSession | None = None
+        # PIDs ya terminados por esta TUI: no se readoptan como "externos".
+        self._terminated_pids: set[int] = set()
 
     # -- base de datos JSON -------------------------------------------------
 
@@ -472,26 +474,37 @@ class App:
             return False
 
     def ensure_service_stopped(self, restore_tui: bool = True) -> bool:
-        """Parada del servicio systemd para no tener dos modelos a la vez."""
-        if not self.stop_service or not self._service_is_active():
+        """Para ambos servicios systemd antes de lanzar un modelo.
+
+        El heredado ``llama-server.service`` y, sobre todo,
+        ``ax-ia-model.service`` que es el que gestiona el modelo activo.
+        En la TUI no se sale de curses: el estado se refleja en ``self.msg``.
+        """
+        if not self.stop_service:
             return True
-        if restore_tui:
-            self.deinit()
-        print(f"Parando {self.service_name} antes de lanzar el modelo...", flush=True)
-        cmd = ["systemctl", "stop", self.service_name]
-        if shutil.which("sudo"):
-            cmd.insert(0, "sudo")
-        rc = subprocess.call(cmd)
-        still_active = self._service_is_active()
-        self.service_active = still_active
-        ok = rc == 0 and not still_active
-        print(f"systemctl stop -> {'OK' if ok else 'FALLÓ'}")
-        if restore_tui:
-            try:
-                input("Pulsa Enter para continuar...")
-            except (EOFError, KeyboardInterrupt):
-                pass
-            self.init_curses()
+        ok = True
+        if self._service_is_active():
+            if not restore_tui:
+                print(f"Parando {self.service_name} antes de lanzar el modelo...", flush=True)
+            cmd = ["systemctl", "stop", self.service_name]
+            if shutil.which("sudo"):
+                cmd.insert(0, "sudo")
+            rc = subprocess.call(
+                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            self.service_active = self._service_is_active()
+            ok = rc == 0 and not self.service_active
+            if not restore_tui:
+                print(f"systemctl stop {self.service_name} -> {'OK' if ok else 'FALLÓ'}")
+        if self._user_service_active():
+            if not restore_tui:
+                print(f"Parando {USER_SERVICE} antes de lanzar el modelo...", flush=True)
+            stopped = self.stop_user_service()
+            ok = stopped and ok
+            if not restore_tui:
+                print(f"systemctl --user stop {USER_SERVICE} -> {'OK' if stopped else 'FALLÓ'}")
+        if not ok and restore_tui:
+            self.msg = "No se pudieron parar todos los servicios; revisa journalctl"
         return ok
 
     # -- servicio de usuario (arranque automático) --------------------------
@@ -536,6 +549,19 @@ class App:
         except (OSError, ValueError):
             return None
         return pid or None
+
+    def _service_pids(self) -> set[int]:
+        """PIDs que pertenecen a los servicios, no procesos huérfanos."""
+        pids: set[int] = set()
+        for active, get_pid in (
+            (self._user_service_active, self._user_service_pid),
+            (self._system_service_active, self._system_service_pid),
+        ):
+            if active():
+                pid = get_pid()
+                if pid:
+                    pids.add(pid)
+        return pids
 
     def ensure_user_unit(self) -> bool:
         """Crea el unit de usuario; con linger arranca tras reboot sin sudo."""
@@ -719,12 +745,30 @@ class App:
             self._command_port([str(a) for a in args], env), do_restart, defer_if_busy,
         )
 
+    def _wait_user_service(self, seconds: float) -> bool:
+        deadline = time.monotonic() + seconds
+        while self._user_service_active() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        return not self._user_service_active()
+
     def stop_user_service(self) -> bool:
+        """Parada definitiva vía systemctl --user (incluye escalada a kill)."""
         if not self._user_service_active():
+            self.user_service_active = False
             return True
+        pid = self._user_service_pid()
         r = self._systemctl_user("stop", USER_SERVICE)
+        ok = self._wait_user_service(5)
+        if not ok:
+            self._systemctl_user("kill", "-s", "TERM", USER_SERVICE)
+            ok = self._wait_user_service(3)
+        if not ok:
+            self._systemctl_user("kill", "-s", "KILL", USER_SERVICE)
+            ok = self._wait_user_service(2)
+        if pid:
+            self._terminated_pids.add(pid)
         self.user_service_active = self._user_service_active()
-        return r.returncode == 0 and not self.user_service_active
+        return r.returncode == 0 and ok
 
     def bootstrap_service(self) -> int:
         """Prepara el unit, el modelo activo y lo habilita para el próximo boot."""
@@ -1164,8 +1208,17 @@ class App:
 
     @staticmethod
     def _signal_pid_group(pid: int, sig: int) -> None:
+        """Señaliza el grupo del objetivo sin alcanzar al grupo de la TUI."""
+        if pid <= 0 or pid == os.getpid():
+            return
         try:
-            os.killpg(os.getpgid(pid), sig)
+            group = os.getpgid(pid)
+            if group in (os.getpgid(0), os.getpgrp()):
+                # Proceso adoptado que comparte grupo: no disparamos Group,
+                # porque alcanzaría a la propia TUI. Solo al PID.
+                os.kill(pid, sig)
+            else:
+                os.killpg(group, sig)
         except (ProcessLookupError, PermissionError, OSError):
             pass
 
@@ -1186,21 +1239,26 @@ class App:
             return session.proc.poll() is None
         return self._pid_alive(session.external_pid)
 
+    def _stop_system_service(self) -> None:
+        cmd = ["systemctl", "stop", self.service_name]
+        if shutil.which("sudo"):
+            cmd.insert(0, "sudo")
+        subprocess.call(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.service_active = self._service_is_active()
+
     def _terminate_log_process(self, session: LogSession) -> None:
         session.interrupted = True
-        if not self._session_alive(session):
-            return
-        if session.systemd == "user":
-            self.stop_user_service()
-        elif session.systemd == "system":
-            cmd = ["systemctl", "stop", self.service_name]
-            if shutil.which("sudo"):
-                cmd.insert(0, "sudo")
-            subprocess.call(cmd)
-            self.service_active = self._system_service_active()
-        elif (pid := self._session_pid(session)):
-            self._signal_pid_group(pid, signal.SIGINT)
-        # El lector de journalctl es un proceso aparte: se cierra con el servicio.
+        pid = self._session_pid(session)
+        if self._session_alive(session):
+            managed = self._service_pids()
+            if session.systemd == "user" or (pid and pid in managed and self._user_service_active()):
+                self.stop_user_service()
+            elif session.systemd == "system" or (pid and pid == self._system_service_pid()):
+                self._stop_system_service()
+            elif pid:
+                self._terminated_pids.add(pid)
+                self._signal_pid_group(pid, signal.SIGINT)
+        # El lector (journalctl o pipe) se cierra aunque el objetivo ya muriera.
         if session.proc is not None and session.proc.poll() is None:
             try:
                 session.proc.send_signal(signal.SIGINT)
@@ -1209,15 +1267,20 @@ class App:
         session.kill_at = None
 
     def _kill_log_process(self, session: LogSession) -> None:
-        if session.systemd == "user":
-            self._systemctl_user("kill", "-s", "KILL", USER_SERVICE)
-        elif session.systemd == "system":
+        pid = self._session_pid(session)
+        managed = self._service_pids()
+        if session.systemd == "user" or (pid and pid in managed and self._user_service_active()):
+            self.stop_user_service()
+        elif session.systemd == "system" or (pid and pid == self._system_service_pid()):
             cmd = ["systemctl", "kill", "-s", "KILL", self.service_name]
             if shutil.which("sudo"):
                 cmd.insert(0, "sudo")
-            subprocess.call(cmd)
-        elif self._session_alive(session) and (pid := self._session_pid(session)):
-            self._signal_pid_group(pid, signal.SIGKILL)
+            subprocess.call(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.service_active = self._service_is_active()
+        elif pid:
+            self._terminated_pids.add(pid)
+            if self._session_alive(session):
+                self._signal_pid_group(pid, signal.SIGKILL)
         if session.proc is not None and session.proc.poll() is None:
             try:
                 session.proc.kill()
@@ -1252,11 +1315,17 @@ class App:
         cli = str(self.base / "llama.cpp" / "build" / "bin" / "llama-cli")
         space_root = str(self.base / "spaces")
         candidates: list[tuple[float, int, str, list[str]]] = []
+        # El llama-server del servicio se ejecuta como MainPID (service_run
+        # usa execve). Adoptarlo como "externo" y enviarle SIGINT haría que
+        # Restart=on-failure lo relanzara: debe pararse con systemctl.
+        managed_pids = self._service_pids() | self._terminated_pids
 
         for entry in os.scandir("/proc"):
             if not entry.name.isdigit():
                 continue
             pid = int(entry.name)
+            if pid in managed_pids:
+                continue
             try:
                 raw = Path(f"/proc/{pid}/cmdline").read_bytes()
             except OSError:
@@ -1305,37 +1374,47 @@ class App:
 
     def _confirm_stop_active(self) -> bool:
         """Evita lanzar dos modelos a la vez desde la TUI."""
+        self._refresh_active_log()
         self._adopt_systemd_session()
         self._adopt_external_process()
         self._refresh_active_log()
         session = self.active_log
+        service_active = self._user_service_active() or self._system_service_active()
         if session is None or not self._session_alive(session):
-            return True
-        if not self.confirm(f"Proceso activo: {session.label} ¿terminarlo?"):
+            if not service_active:
+                return True
+            etiqueta = USER_SERVICE if self._user_service_active() else self.service_name
+            if not self.confirm(f"Servicio activo: {etiqueta} ¿terminarlo?"):
+                return False
+        elif not self.confirm(f"Proceso activo: {session.label} ¿terminarlo?"):
             return False
-        self._terminate_log_process(session)
-        if session.proc is not None:
-            try:
-                session.proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                pass
         else:
-            deadline = time.monotonic() + 3
-            while self._session_alive(session) and time.monotonic() < deadline:
-                time.sleep(0.1)
-        if self._session_alive(session):
-            self._kill_log_process(session)
+            self._terminate_log_process(session)
             if session.proc is not None:
                 try:
-                    session.proc.wait(timeout=2)
+                    session.proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     pass
             else:
-                deadline = time.monotonic() + 2
+                deadline = time.monotonic() + 3
                 while self._session_alive(session) and time.monotonic() < deadline:
                     time.sleep(0.1)
+            if self._session_alive(session):
+                self._kill_log_process(session)
+                if session.proc is not None:
+                    try:
+                        session.proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        pass
+        # Red de seguridad: la sesión podía ser externa y pertenecer al
+        # servicio, o el servicio podía estar activo sin sesión adoptada.
+        if self._user_service_active() and not self.stop_user_service():
+            self.msg = f"No se pudo parar {USER_SERVICE}; no se lanza el modelo"
+            return False
+        if self._system_service_active():
+            self._stop_system_service()
         self._refresh_active_log()
-        return True
+        return not (self._user_service_active() or self._system_service_active())
 
     def _start_follow_process(
         self, label: str, args: list[str], env: dict[str, str] | None = None,
