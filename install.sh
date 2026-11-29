@@ -10,7 +10,7 @@
 #   ./install.sh --yes                 # instalación completa
 #   ./install.sh --no-models --yes     # solo software, sin ~120 GB de modelos
 #   ./install.sh --print               # imprime todos los comandos, sin ejecutar
-#   ./install.sh --model Llama3.8B-prova.Q5_K_M.gguf --yes
+#   ./install.sh --model Meta-Llama-3.1-8B-Instruct-Q4_K_M --yes
 # ==============================================================================
 
 set -Eeuo pipefail
@@ -35,10 +35,6 @@ COMFY_COMMIT="7c78b5641ab2d6cb7f7766a183a8a43a59de0a8b"
 
 NODE_GGUF_URL="https://github.com/leejet/ComfyUI-GGUF.git"
 NODE_GGUF_COMMIT="ff8d48666758866bcc9e93b22e1e07cb636e084f"
-NODE_AD_URL="https://github.com/Kosinkadink/ComfyUI-AnimateDiff-Evolved.git"
-NODE_AD_COMMIT="d8d163cd90b1111f6227495e3467633676fbb346"
-NODE_VHS_URL="https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite.git"
-NODE_VHS_COMMIT="4ee72c065db22c9d96c2427954dc69e7b908444b"
 
 SPACE_SOURCE_URL="https://huggingface.co/spaces/rdata92/qwen-image-21-uncensored"
 SPACE_COMMIT="cdd6922e7d31b8322105986f420c6f149eb59294"
@@ -314,7 +310,6 @@ step_llama() {
 # nombre | URL | destino | SHA256
 MODEL_LABELS=(
     "DeepSeek-Coder-V2-Lite-Instruct.IQ4_NL.gguf"
-    "Llama3.8B-prova.Q5_K_M.gguf"
     "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
     "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q5_K_XL.gguf"
     "Qwen2.5-Coder-32B-Instruct-IQ4_NL.gguf"
@@ -333,7 +328,6 @@ MODEL_LABELS=(
 
 MODEL_URLS=(
     "$HF/RichardErkhov/deepseek-ai_-_DeepSeek-Coder-V2-Lite-Instruct-gguf/resolve/main/DeepSeek-Coder-V2-Lite-Instruct.IQ4_NL.gguf?download=true"
-    "$HF/mradermacher/Llama3.8B-prova-GGUF/resolve/main/Llama3.8B-prova.Q5_K_M.gguf?download=true"
     "$HF/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/resolve/main/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf?download=true"
     "$HF/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/resolve/main/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q5_K_XL.gguf?download=true"
     "$HF/bartowski/Qwen2.5-Coder-32B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-32B-Instruct-IQ4_NL.gguf?download=true"
@@ -352,7 +346,6 @@ MODEL_URLS=(
 
 MODEL_DESTS=(
     "$MODELS_DIR/DeepSeek-Coder-V2-Lite-Instruct.IQ4_NL.gguf"
-    "$MODELS_DIR/Llama3.8B-prova.Q5_K_M.gguf"
     "$MODELS_DIR/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
     "$MODELS_DIR/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q5_K_XL.gguf"
     "$MODELS_DIR/Qwen2.5-Coder-32B-Instruct-IQ4_NL.gguf"
@@ -371,7 +364,6 @@ MODEL_DESTS=(
 
 MODEL_SHAS=(
     "7cbcbd5f97e87250629fd9ebe7f82d7f5dcc61c7842816e3cc01cc2a1d7339f9"
-    "8b011ec77def5318fbcb529205939f6d3154429472f70cf086670ae3718c4c34"
     "7b064f5842bf9532c91456deda288a1b672397a54fa729aa665952863033557c"
     "e79fc43c104cd127626b5ed6b4a6d9a3ac108518bb3842c580d399a849cd0cb6"
     "6f838cb11b6d59486db5ba67e4e86db2dd462a07c41e5ce3e013ef9cc9eed2fc"
@@ -422,8 +414,6 @@ install_torch() {
 step_comfy() {
     clone_pin "$COMFY_URL" "$COMFY_DIR" "$COMFY_COMMIT" "ComfyUI"
     clone_pin "$NODE_GGUF_URL" "$COMFY_DIR/custom_nodes/ComfyUI-GGUF" "$NODE_GGUF_COMMIT" "ComfyUI-GGUF"
-    clone_pin "$NODE_AD_URL" "$COMFY_DIR/custom_nodes/ComfyUI-AnimateDiff-Evolved" "$NODE_AD_COMMIT" "ComfyUI-AnimateDiff-Evolved"
-    clone_pin "$NODE_VHS_URL" "$COMFY_DIR/custom_nodes/ComfyUI-VideoHelperSuite" "$NODE_VHS_COMMIT" "ComfyUI-VideoHelperSuite"
 
     ensure_venv "$PY_COMFY"
     install_torch "$PY_COMFY"

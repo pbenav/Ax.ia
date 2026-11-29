@@ -85,10 +85,15 @@ la TUI que lo creó.
 Antes de lanzar cualquier modelo o Space se para `llama-server.service` si está
 activo. Los servidores escuchan en `0.0.0.0` por defecto para acceso desde la LAN.
 
-### Modelo Llama recomendado
+### Modelo Llama
 
-`Llama3.8B-prova.Q5_K_M.gguf` es un fine-tune experimental: responde, pero entra
-en bucles de repetición y no acepta imágenes. Para usar Llama en esta GPU de
-6 GB, emplea `Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf` (oficial, ~4,9 GB, todo en
-GPU con `ngl 999`, contexto 8192 y caché `q4_0`). `install.sh` lo descarga y
-verifica con `./install.sh --model Meta-Llama-3.1-8B-Instruct-Q4_K_M --yes`.
+Se eliminó `Llama3.8B-prova.Q5_K_M.gguf`: era un fine-tune experimental que
+entraba en bucles de repetición. Para Llama usa
+`Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf` (oficial, ~4,9 GB, todo en GPU con
+`ngl 999`, contexto 8192 y caché `q4_0`). `install.sh` lo descarga y verifica
+con `./install.sh --model Meta-Llama-3.1-8B-Instruct-Q4_K_M --yes`.
+
+El Space solo necesita cuatro archivos en `ComfyUI/models`: el UNet GGUF, el
+text encoder, el VAE BF16 y el LoRA. Los modelos de Flux, DreamShaper,
+AnimateDiff y el proyector BF16 antiguo se eliminaron por innecesarios; los
+nodos `AnimateDiff-Evolved` y `VideoHelperSuite` tampoco se instalan ya.

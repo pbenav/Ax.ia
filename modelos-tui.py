@@ -222,18 +222,6 @@ def base_config(model: ModelInfo, mmproj_names: list[str]) -> dict[str, Any]:
             "top_k": "40",
             "min_p": "0.05",
         })
-    elif "llama3.8b-prova" in model.name.lower():
-        # 8B en Q5_K_M: 32 capas en GPU dejan hueco para la caché q4_0
-        # y los buffers CUDA; 999 provoca cudaMalloc failed en 6 GB.
-        cfg.update({
-            "mode": "server",
-            "ctx": "16384",
-            "ngl": "32",
-            "parallel": "1",
-            "cache_k": "q4_0",
-            "cache_v": "q4_0",
-            "cpu_moe": False,
-        })
     elif "nemotron" in model.name.lower() and "mmproj-Q8_0.gguf" in mmproj_names:
         # El projector Q8 de Nemotron (imagen/audio) se deja en CPU: en 6 GB
         # no caben junto al modelo. 256 tokens es el mínimo que acepta su
@@ -252,8 +240,8 @@ def base_config(model: ModelInfo, mmproj_names: list[str]) -> dict[str, Any]:
             "image_min": "256",
             "extra": "--no-mmproj-offload",
         })
-    elif "qwen3.6" in model.name.lower() and "mmproj-BF16.gguf" in mmproj_names:
-        cfg["mmproj"] = "mmproj-BF16.gguf"
+    elif "qwen3.6" in model.name.lower() and "mmproj-F32.gguf" in mmproj_names:
+        cfg["mmproj"] = "mmproj-F32.gguf"
     if cfg["mmproj"] not in ("off", "auto") and cfg["mmproj"] not in mmproj_names:
         cfg["mmproj"] = "off"
     return cfg
@@ -602,7 +590,7 @@ class App:
         if choice in ("off", ""):
             return None
         if choice == "auto":
-            guess = "mmproj-BF16-mtp.gguf" if self.model.mtp else "mmproj-BF16.gguf"
+            guess = "mmproj-BF16-mtp.gguf" if self.model.mtp else "mmproj-F32.gguf"
             if guess not in self.mmproj_names:
                 return None
             choice = guess
