@@ -1,0 +1,34 @@
+# Modelos y proyectores GGUF (se descargan por separado)
+/models/*
+!/models/.gitkeep
+*.gguf
+*.incomplete
+*.safetensors
+*.bin
+*.pt
+*.onnx
+
+# Paquetes del sistema
+*.deb
+
+# Dependencias externas / compilaciones locales
+/llama.cpp/
+**/.git/
+**/venv/
+**/.venv/
+/build/
+/dist/
+
+# Entornos y cachés de Python
+__pycache__/
+*.py[cod]
+*.tmp
+*.log
+
+# Salidas generadas
+/outputs/
+**/outputs/
+
+# Sistema
+.DS_Store
+Thumbs.db

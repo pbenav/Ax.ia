@@ -1,0 +1,7 @@
+torchvision
+diffusers @ git+https://github.com/huggingface/diffusers.git
+transformers>=5.17
+accelerate
+safetensors
+peft
+pillow
