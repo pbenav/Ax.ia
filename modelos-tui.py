@@ -91,6 +91,7 @@ class LogSession:
     label: str
     args: list[str]
     proc: subprocess.Popen[str] | None = None
+    external_pid: int | None = None
     lines: deque[str] = field(default_factory=lambda: deque(maxlen=LOG_MAX_LINES))
     lock: threading.Lock = field(default_factory=threading.Lock)
     reader: threading.Thread | None = None
@@ -344,6 +345,7 @@ class App:
         self.option_offset = 0
         self.stdscr: Any = None
         self.active_log: LogSession | None = None
+        self.last_log: LogSession | None = None
 
     # -- base de datos JSON -------------------------------------------------
 
@@ -783,48 +785,156 @@ class App:
     # -- visor de log -------------------------------------------------------
 
     @staticmethod
-    def _signal_process_group(proc: subprocess.Popen[str], sig: int) -> None:
+    def _pid_alive(pid: int | None) -> bool:
+        if not pid:
+            return False
         try:
-            os.killpg(os.getpgid(proc.pid), sig)
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+            if state in ("Z", "X"):
+                return False
+            os.kill(pid, 0)
+            return True
+        except (OSError, IndexError):
+            return False
+
+    @staticmethod
+    def _signal_pid_group(pid: int, sig: int) -> None:
+        try:
+            os.killpg(os.getpgid(pid), sig)
         except (ProcessLookupError, PermissionError, OSError):
             pass
 
+    @staticmethod
+    def _session_pid(session: LogSession) -> int | None:
+        if session.proc is not None:
+            return session.proc.pid
+        return session.external_pid
+
+    def _session_alive(self, session: LogSession) -> bool:
+        if session.proc is not None:
+            return session.proc.poll() is None
+        return self._pid_alive(session.external_pid)
+
     def _terminate_log_process(self, session: LogSession) -> None:
-        proc = session.proc
-        if proc is None or proc.poll() is not None:
+        if not self._session_alive(session):
             return
-        self._signal_process_group(proc, signal.SIGINT)
+        pid = self._session_pid(session)
+        if pid:
+            self._signal_pid_group(pid, signal.SIGINT)
         session.kill_at = time.monotonic() + 2.0
 
     def _kill_log_process(self, session: LogSession) -> None:
-        proc = session.proc
-        if proc is not None and proc.poll() is None:
-            self._signal_process_group(proc, signal.SIGKILL)
+        if self._session_alive(session):
+            pid = self._session_pid(session)
+            if pid:
+                self._signal_pid_group(pid, signal.SIGKILL)
         session.kill_at = None
 
-    def _active_child_alive(self) -> bool:
+    def _refresh_active_log(self) -> None:
+        """Deja de considerar activo un proceso que ya ha muerto."""
         session = self.active_log
-        return bool(session and session.proc is not None and session.proc.poll() is None)
+        if session is None:
+            return
+        if not self._session_alive(session):
+            if session.rc is None:
+                session.rc = session.proc.returncode if session.proc is not None else 0
+            session.kill_at = None
+            self.last_log = session
+            self.active_log = None
+
+    def _active_child_alive(self) -> bool:
+        self._refresh_active_log()
+        session = self.active_log
+        return bool(session and self._session_alive(session))
+
+    def _detect_external_session(self) -> LogSession | None:
+        """Adopta un llama-server/Space huérfano de una TUI anterior."""
+        server = str(self.base / "llama.cpp" / "build" / "bin" / "llama-server")
+        cli = str(self.base / "llama.cpp" / "build" / "bin" / "llama-cli")
+        space_root = str(self.base / "spaces")
+        candidates: list[tuple[float, int, str, list[str]]] = []
+
+        for entry in os.scandir("/proc"):
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            try:
+                raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+            except OSError:
+                continue
+            argv = [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+            if not argv or not self._pid_alive(pid):
+                continue
+            joined = " ".join(argv)
+            label = ""
+            llama_bin = next((a for a in argv if a in (server, cli)), None)
+            if llama_bin:
+                for i, arg in enumerate(argv[:-1]):
+                    if arg == "-m":
+                        label = Path(argv[i + 1]).name
+                        break
+                label = f"{label or 'llama.cpp'} (externo)"
+            elif "app_lowvram.py" in joined and space_root in joined:
+                label = "qwen-image-21-uncensored (externo)"
+            if not label:
+                continue
+            try:
+                started = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
+            except (OSError, ValueError, IndexError):
+                started = 0
+            candidates.append((started, pid, label, argv))
+
+        if not candidates:
+            return None
+        _, pid, label, argv = max(candidates)
+        session = LogSession(label=label, args=argv, external_pid=pid)
+        session.lines.extend([
+            f"Proceso externo detectado: PID {pid}.",
+            "Esta TUI no puede recuperar el log de la sesión anterior.",
+            "Muestra el estado real y permite terminarlo con Ctrl+C.",
+            "Comando: " + " ".join(argv),
+        ])
+        return session
+
+    def _adopt_external_process(self) -> None:
+        if self.active_log is not None:
+            return
+        session = self._detect_external_session()
+        if session is not None:
+            self.active_log = session
+            self.last_log = session
 
     def _confirm_stop_active(self) -> bool:
         """Evita lanzar dos modelos a la vez desde la TUI."""
+        self._adopt_external_process()
+        self._refresh_active_log()
         session = self.active_log
-        if session is None or session.proc is None:
+        if session is None or not self._session_alive(session):
             return True
-        answer = self.prompt(
-            f"Proceso activo: {session.label}. Escribe s para terminarlo", "n"
-        ).strip().lower()
-        if answer != "s":
+        if not self.confirm(f"Proceso activo: {session.label} ¿terminarlo?"):
             return False
         self._terminate_log_process(session)
-        try:
-            session.proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            self._kill_log_process(session)
+        if session.proc is not None:
             try:
-                session.proc.wait(timeout=2)
+                session.proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 pass
+        else:
+            deadline = time.monotonic() + 3
+            while self._session_alive(session) and time.monotonic() < deadline:
+                time.sleep(0.1)
+        if self._session_alive(session):
+            self._kill_log_process(session)
+            if session.proc is not None:
+                try:
+                    session.proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+            else:
+                deadline = time.monotonic() + 2
+                while self._session_alive(session) and time.monotonic() < deadline:
+                    time.sleep(0.1)
+        self._refresh_active_log()
         return True
 
     def _start_log_process(self, model: ModelInfo, args: list[str], env: dict[str, str] | None) -> LogSession:
@@ -879,7 +989,9 @@ class App:
             std.refresh()
             return
 
-        pid = session.proc.pid if session.proc is not None else "-"
+        pid = self._session_pid(session) or "-"
+        if session.external_pid:
+            pid = f"{pid} (externo)"
         follow = "SIGUIENDO" if session.follow else "PAUSADO"
         self.put(
             std, 0, 1,
@@ -937,27 +1049,21 @@ class App:
             while True:
                 h, w = std.getmaxyx()
                 proc = session.proc
-                if proc is not None and proc.poll() is not None and session.rc is None:
-                    rc = proc.returncode
+                alive = self._session_alive(session)
+                if not alive and session.rc is None:
+                    rc = proc.returncode if proc is not None else 0
                     if session.reader is not None:
                         session.reader.join(timeout=0.2)
                     with session.lock:
                         session.rc = rc
                         session.lines.append(f"[proceso terminado con código {rc}]")
-                if (
-                    session.kill_at is not None
-                    and time.monotonic() >= session.kill_at
-                    and proc is not None
-                    and proc.poll() is None
-                ):
+                if session.kill_at is not None and time.monotonic() >= session.kill_at and alive:
                     self._kill_log_process(session)
 
-                if proc is None:
-                    state = f"TERMINADO ({session.rc})" if session.rc is not None else "SIN PROCESO"
-                elif proc.poll() is None:
+                if alive:
                     state = "ACTIVO"
                 else:
-                    state = f"TERMINADO ({proc.returncode})"
+                    state = f"TERMINADO ({session.rc})"
 
                 body_h = max(1, h - 4)
                 with session.lock:
@@ -978,8 +1084,8 @@ class App:
                     self._terminate_log_process(session)
                     continue
                 if key in (ord("q"), 27):
-                    if proc is not None and proc.poll() is not None and session.rc is None:
-                        session.rc = proc.returncode
+                    if not alive and session.rc is None:
+                        session.rc = proc.returncode if proc is not None else 0
                     return session.rc or 0
                 if key in (10, 13, curses.KEY_ENTER) and state.startswith("TERMINADO"):
                     return session.rc or 0
@@ -1013,14 +1119,18 @@ class App:
             std.refresh()
 
     def show_active_log(self) -> None:
-        if self.active_log is None:
+        self._refresh_active_log()
+        session = self.active_log or self.last_log
+        if session is None:
             self.msg = "Todavía no hay ningún log disponible"
             return
-        rc = self._log_viewer(self.active_log)
-        if self._active_child_alive():
-            self.msg = f"{self.active_log.label}: proceso activo; pulsa v para volver al log"
+        was_active = self._active_child_alive()
+        rc = self._log_viewer(session)
+        self._refresh_active_log()
+        if was_active and self._active_child_alive():
+            self.msg = f"{session.label}: proceso activo; pulsa v para volver al log"
         else:
-            self.msg = f"{self.active_log.label}: log cerrado (código {rc})"
+            self.msg = f"{session.label}: log cerrado (código {rc})"
 
     def run_command(self, model: ModelInfo, args: list[str], restore_tui: bool = True, env: dict[str, str] | None = None) -> int:
         if restore_tui and not self._confirm_stop_active():
@@ -1055,8 +1165,11 @@ class App:
             self.msg = f"Error al lanzar: {exc}"
             return 1
         self.active_log = session
+        self.last_log = session
         rc = self._log_viewer(session)
-        if self._active_child_alive():
+        still_alive = self._active_child_alive()
+        self._refresh_active_log()
+        if still_alive:
             self.msg = f"{model.name}: proceso activo; pulsa v para volver al log"
         else:
             self.msg = f"{model.name}: proceso terminado (código {rc})"
@@ -1161,7 +1274,10 @@ class App:
             ml.box()
         except curses.error:
             pass
-        self.put(ml, 0, 2, " Modelos / Spaces ", self.color(2, curses.A_BOLD) if self.pane == "models" else self.color(1))
+        self.put(
+            ml, 0, 2, " Modelos / Spaces [M=MTP S=Space] ",
+            self.color(2, curses.A_BOLD) if self.pane == "models" else self.color(1),
+        )
         visible = max(1, body_h - 2)
         if self.index < self.model_offset:
             self.model_offset = self.index
@@ -1176,9 +1292,13 @@ class App:
             mark = "S" if m.kind == "space" else ("M" if m.mtp else " ")
             label = f"{sel}{mark} {m.name}"
             attr = self.color(2) if i == self.index else curses.A_NORMAL
-            self.put(ml, row + 1, 1, label, attr)
             size = m.size_str
-            self.put(ml, row + 1, max(1, left_w - len(size) - 2), size, self.color(1))
+            size_x = max(1, left_w - len(size) - 2)
+            label_limit = max(1, size_x - 3)
+            if len(label) > label_limit:
+                label = label[: label_limit - 1] + "…"
+            self.put(ml, row + 1, 1, label, attr)
+            self.put(ml, row + 1, size_x, size, self.color(1))
 
         # --- panel de opciones ---
         op = curses.newwin(body_h, right_w, top, right_x)
@@ -1230,7 +1350,7 @@ class App:
             if idx == current_row and self.pane == "options":
                 self.put(op, row + 1, 5, field.label, self.color(2, curses.A_BOLD))
 
-        if self.active_log is not None:
+        if self.active_log is not None or self.last_log is not None:
             log_key = "v=VOLVER AL LOG" if self._active_child_alive() else "v=VER ÚLTIMO LOG"
             help_line = (
                 f"{log_key}  ↑↓=mover  Tab=panel  Enter=lanza  "
@@ -1251,6 +1371,31 @@ class App:
         curses.doupdate()
 
     # -- modales ------------------------------------------------------------
+
+    def confirm(self, label: str) -> bool:
+        """Pregunta de sí/no de una sola tecla: s=aceptar, cualquier otra=cancelar."""
+        std = self.stdscr
+        if std is None:
+            return False
+        h, w = std.getmaxyx()
+        width = min(w - 2, max(60, len(label) + 24))
+        win = curses.newwin(3, width, max(0, h - 5), 1)
+        try:
+            win.box()
+        except curses.error:
+            pass
+        self.put(win, 1, 1, f" {label} (s=terminar / otra tecla=cancelar)", self.color(3))
+        win.refresh()
+        try:
+            while True:
+                key = win.getch()
+                if key == curses.KEY_RESIZE:
+                    continue
+                break
+        finally:
+            win.erase()
+            win.refresh()
+        return key in (ord("s"), ord("S"), ord("y"), ord("Y"))
 
     def prompt(self, label: str, default: str) -> str:
         std = self.stdscr
@@ -1297,8 +1442,11 @@ class App:
     def show_help(self) -> None:
         self.modal("Ayuda", [
             "Modelos detectados automáticamente en models/*.gguf (mmproj se excluye).",
-            "Spaces detectados en spaces/*/app.py (marcados con S).",
-            "Las líneas marcadas con M usan decodificación draft-MTP por defecto.",
+            "1ª columna: M=modelo con decodificación draft-MTP; S=Space;",
+            "            en blanco = modelo normal. La última columna es su tamaño.",
+            "Si un servidor/Space quedó arrancado por otra TUI, se adopta como",
+            "proceso externo: se ve su PID y se puede terminar, pero el log",
+            "anterior no se puede recuperar porque el lector murió con esa TUI.",
             "",
             "Tab .......... cambia entre panel Modelos y Opciones",
             "↑ ↓ / j k .... mueve la selección del panel activo",
@@ -1454,8 +1602,11 @@ class App:
             print("No se pudo parar el servicio; no se abre la TUI.", file=sys.stderr)
             return 1
         self.init_curses()
+        self._adopt_external_process()
         try:
             while True:
+                self._refresh_active_log()
+                self._adopt_external_process()
                 self.render()
                 key = self.stdscr.getch() if self.stdscr else -1
                 if key in (ord("q"), 27, 3):

@@ -7,35 +7,48 @@ modelos GGUF con `llama.cpp` y Spaces de Hugging Face con Gradio/ComfyUI.
 
 - `modelos-tui.py`: TUI y CLI.
 - `modelos.json`: base de datos editable de modelos, perfiles y parámetros.
-- `llama-cli*.sh`, `llama-srv*.sh`, `Instalacion_IA_llama.sh`: scripts auxiliares.
+- `install.sh`: instalador único y reproducible (ver abajo).
 - `spaces/qwen-image-21-uncensored/`: código del Space low-VRAM (sin `venv/`).
 - `models/.gitkeep`: mantiene la carpeta de modelos en el repositorio.
 
-## Requisitos externos (no versionados)
+## Instalación en otra máquina
 
-Por tamaño o por ser dependencias locales, esto queda fuera de Git:
-
-- `models/*.gguf`: modelos y proyectores. Se descargan aparte; `modelos-tui.py`
-  los descubre automáticamente.
-- `llama.cpp/`: fuente y compilación local. La TUI espera los binarios en
-  `llama.cpp/build/bin/llama-cli` y `llama.cpp/build/bin/llama-server`.
-- `spaces/*/venv/`: entorno virtual del Space.
-- Paquetes `.deb`, cachés, logs y salidas generadas.
-
-Para reconstruir `llama.cpp` en esta misma ubicación, consulta
-`Instalacion_IA_llama.sh`. Para el Space:
+Clona el repo y ejecuta el instalador. Los archivos grandes no están en Git: se
+descargan desde Hugging Face con reanudación (`.incomplete`) y verificación
+SHA256. Las revisiones de `llama.cpp`, ComfyUI, nodos y Space están fijadas.
 
 ```bash
-python3 -m venv spaces/qwen-image-21-uncensored/venv
-spaces/qwen-image-21-uncensored/venv/bin/pip install \
-  -r spaces/qwen-image-21-uncensored/requirements.txt gradio spaces requests
+git clone git@github.com:pbenav/Ax.ia.git
+cd Ax.ia
+./install.sh --yes                 # instalación completa (~120 GB de modelos)
+./install.sh --no-models --yes     # solo software, sin modelos
+./install.sh --model Nemotron --yes
+./install.sh --print               # imprime los comandos, sin ejecutar nada
 ```
+
+Opciones principales: `--no-apt`, `--no-llama`, `--no-models`, `--no-comfy`,
+`--no-space`, `--install-service`, `--refresh-space`, `--model NOMBRE`,
+`--cuda-arch 89`, `--jobs N`, `-y/--yes`, `-h/--help`. Variables útiles:
+`AXIA_USER`, `AXIA_LLAMA_DIR`, `AXIA_COMFY_DIR`, `CUDA_ARCH`, `JOBS`, `HF_TOKEN`.
+
+Por defecto detecta la arquitectura CUDA con `nvidia-smi` (Ada = `89`) y deja el
+servicio systemd instalado pero detenido; usa `--install-service` para crearlo
+también en la máquina nueva.
+
+## Requisitos externos (no versionados)
+
+- `models/*.gguf`: modelos y proyectores; la TUI los descubre automáticamente.
+- `llama.cpp/`: fuente y compilación local. Binarios esperados en
+  `llama.cpp/build/bin/llama-cli` y `llama.cpp/build/bin/llama-server`.
+- `ComfyUI/` (en `$HOME`): venv propio, nodos y modelos Qwen-Image.
+- `spaces/*/venv/`: entorno virtual del Space.
+- Paquetes `.deb`, cachés, logs y salidas generadas.
 
 ## Uso
 
 ```bash
-./modelos-tui.py                       # abre la TUI
-./modelos-tui.py --list                # lista modelos y Spaces detectados
+./modelos-tui.py                            # abre la TUI
+./modelos-tui.py --list                     # lista modelos y Spaces detectados
 ./modelos-tui.py --model <nombre> --print   # imprime el comando sin ejecutarlo
 ./modelos-tui.py --model <nombre>           # lanza directamente sin TUI
 ```
@@ -43,14 +56,31 @@ spaces/qwen-image-21-uncensored/venv/bin/pip install \
 Opciones habituales: `--mode`, `--preset`, `--enable`, `--disable`, `--base`,
 `--db`, `--service`, `--no-stop-service`.
 
-Teclas principales de la TUI: `Tab` cambia de panel, `↑↓/j k` mueve, `Enter`
-edita o lanza, `Espacio` cambia valores, `e` activa/desactiva un parámetro,
-`n/d/r` gestionan perfiles, `p` muestra el comando, `v` abre el visor de log,
-`i` instala dependencias del Space, `?` ayuda y `q` sale.
+Teclas principales: `Tab` cambia de panel, `↑↓/j k` mueve, `Enter` edita o lanza,
+`Espacio` cambia valores, `e` activa/desactiva un parámetro, `n/d/r` gestionan
+perfiles, `p` muestra el comando, `v` abre el visor de log, `i` instala
+dependencias del Space, `?` ayuda y `q` sale.
 
-Al lanzar un modelo se abre un visor de log a pantalla completa: `↑↓` y
-`PgUp/PgDn` desplazan, `f` sigue/deja de seguir, `Ctrl+C` termina el proceso y
-`q` vuelve al menú dejándolo activo.
+### Columnas del panel de modelos
+
+- Primera columna: `M` = modelo con decodificación draft-MTP (por ejemplo
+  `Qwen3.5-...-MTP.gguf`); `S` = Space Gradio; en blanco = modelo GGUF normal.
+- Última columna: tamaño del archivo (`SPACE` para los Spaces). Los nombres
+  largos se recortan con `…` para que no pisen esta columna.
+
+### Visor de log
+
+Al lanzar un modelo se abre a pantalla completa: `↑↓` y `PgUp/PgDn` desplazan,
+`Inicio/Fin` van a los extremos, `f` sigue/deja de seguir, `Ctrl+C` termina el
+proceso y `q` vuelve al menú dejándolo activo. El buffer conserva 5000 líneas.
+Desde el menú, `v` (o `V`) reabre el log activo; si el proceso ya terminó, abre
+el último log. La ayuda siempre muestra esa tecla, aunque haya un mensaje de
+error en pantalla.
+
+Si un servidor o Space quedó arrancado por una TUI anterior, la TUI lo detecta
+como **proceso externo**: muestra su PID real y permite terminarlo con `Ctrl+C`.
+No se puede recuperar el log de esa sesión anterior porque el lector murió con
+la TUI que lo creó.
 
 Antes de lanzar cualquier modelo o Space se para `llama-server.service` si está
 activo. Los servidores escuchan en `0.0.0.0` por defecto para acceso desde la LAN.

@@ -1,5 +1,5 @@
 {
-  "last_model": "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q5_K_XL.gguf",
+  "last_model": "qwen-image-21-uncensored",
   "models": {
     "DeepSeek-Coder-V2-Lite-Instruct.IQ4_NL.gguf": {
       "active": "default",
