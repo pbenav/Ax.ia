@@ -8,7 +8,7 @@
 #
 # Uso rápido:
 #   ./install.sh --yes                 # instalación completa
-#   ./install.sh --no-models --yes     # solo software, sin ~120 GB de modelos
+#   ./install.sh --no-models --yes     # solo software, sin ~125 GB de modelos
 #   ./install.sh --print               # imprime todos los comandos, sin ejecutar
 #   ./install.sh --model Meta-Llama-3.1-8B-Instruct-Q4_K_M --yes
 # ==============================================================================
@@ -70,7 +70,7 @@ Instalación completa por defecto. Opciones:
       --print           Imprimir los comandos exactos sin ejecutarlos.
       --no-apt          No instalar paquetes del sistema (CUDA incluido).
       --no-llama        No clonar/compilar llama.cpp.
-      --no-models       No descargar modelos (~120 GB).
+      --no-models       No descargar modelos (~125 GB).
       --no-comfy        No instalar ComfyUI ni sus nodos.
       --no-space        No crear el venv del Space.
       --install-service Instalar /etc/systemd/system/llama-server.service.
@@ -317,6 +317,7 @@ MODEL_LABELS=(
     "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf"
     "Qwen3.6-35B-A3B-UD-IQ4_NL.gguf"
     "google_gemma-3-27b-it-IQ4_NL.gguf"
+    "google_gemma-4-E4B-it-IQ4_XS.gguf"
     "mmproj-Q8_0.gguf"
     "mmproj-BF16-mtp.gguf"
     "mmproj-F32.gguf"
@@ -335,6 +336,7 @@ MODEL_URLS=(
     "$HF/unsloth/Qwen3.5-35B-A3B-GGUF/resolve/main/Qwen3.5-35B-A3B-UD-IQ4_XS.gguf?download=true"
     "$HF/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/main/Qwen3.6-35B-A3B-UD-IQ4_NL.gguf?download=true"
     "$HF/bartowski/google_gemma-3-27b-it-GGUF/resolve/main/google_gemma-3-27b-it-IQ4_NL.gguf?download=true"
+    "$HF/bartowski/google_gemma-4-E4B-it-GGUF/resolve/main/google_gemma-4-E4B-it-IQ4_XS.gguf?download=true"
     "$HF/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/resolve/main/mmproj-Q8_0.gguf?download=true"
     "$HF/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/mmproj-BF16.gguf?download=true"
     "$HF/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/main/mmproj-F32.gguf?download=true"
@@ -353,6 +355,7 @@ MODEL_DESTS=(
     "$MODELS_DIR/Qwen3.5-35B-A3B-UD-IQ4_XS.gguf"
     "$MODELS_DIR/Qwen3.6-35B-A3B-UD-IQ4_NL.gguf"
     "$MODELS_DIR/google_gemma-3-27b-it-IQ4_NL.gguf"
+    "$MODELS_DIR/google_gemma-4-E4B-it-IQ4_XS.gguf"
     "$MODELS_DIR/mmproj-Q8_0.gguf"
     "$MODELS_DIR/mmproj-BF16-mtp.gguf"
     "$MODELS_DIR/mmproj-F32.gguf"
@@ -371,6 +374,7 @@ MODEL_SHAS=(
     "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123"
     "0d17e255dc257a11f398ed4bc8d62412d8ce9ca24b3fce2947d962e4bfed5758"
     "b558d312c8e692d9d367a176efa7d6c8cce07da89cb47cd8b3458bc425d80d89"
+    "a24429604e6f680e7bdf087b863a6cecc90f80b3d908f95d888f4f05003fdee3"
     "6e0602540b342560e0ec62b182e8ea3bf54cc8e352b5e912f20cbb7a847cf23d"
     "da63cb47a76763c712393f8a017070188a304fa39f8aeea6edc629ed7b975cfa"
     "0a1c1cd2772ae6de5e87e023cea454720924675f11fe2b0e7bb7648e48debdc0"
@@ -384,7 +388,7 @@ step_models() {
     local -a indexes=()
     if ((${#MODEL_FILTER[@]} == 0)); then
         for i in "${!MODEL_LABELS[@]}"; do indexes+=("$i"); done
-        ask_confirm "Esto descargará/verificará ~120 GB de modelos. ¿Continuar?"
+        ask_confirm "Esto descargará/verificará ~125 GB de modelos. ¿Continuar?"
     else
         for wanted in "${MODEL_FILTER[@]}"; do
             local found=0
@@ -596,7 +600,7 @@ main() {
     if (( PRINT )); then
         log "Comandos que reproducen esta instalación (no se ejecuta nada):"
     else
-        ask_confirm "Se instalarán dependencias del sistema y, si procede, ~120 GB de modelos. ¿Continuar?"
+        ask_confirm "Se instalarán dependencias del sistema y, si procede, ~125 GB de modelos. ¿Continuar?"
         mkdir -p "$MODELS_DIR" "$SPACE_DIR"
     fi
 

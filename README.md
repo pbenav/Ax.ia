@@ -20,7 +20,7 @@ SHA256. Las revisiones de `llama.cpp`, ComfyUI, nodos y Space están fijadas.
 ```bash
 git clone git@github.com:pbenav/Ax.ia.git
 cd Ax.ia
-./install.sh --yes                 # instalación completa (~120 GB de modelos)
+./install.sh --yes                 # instalación completa (~125 GB de modelos)
 ./install.sh --no-models --yes     # solo software, sin modelos
 ./install.sh --model Nemotron --yes
 ./install.sh --print               # imprime los comandos, sin ejecutar nada
@@ -132,6 +132,7 @@ de cada modelo ya guarda la configuración estable:
 | DeepSeek-Coder-V2-Lite IQ4_NL | 16 | 16384 | q4_0 | ~540 | ~32 |
 | Qwen2.5-Coder-32B IQ4_NL | 18 | 4096 | q8_0 | ~230 | ~1,9 |
 | Gemma-3-27B IT IQ4_NL | 18 | 8192 | q8_0 | ~270 | ~2,2 |
+| Gemma-4-E4B IT IQ4_XS | 999 | 8192 | f16 | ~2320 | ~49 |
 | Qwen3.5-35B-A3B MTP | 12 | 32768 | q4_0 | ~380 | ~9-12 |
 | Qwen3.5-35B-A3B | 12 | 32768 | q4_0 | ~380 | ~13 |
 | Qwen3.6-35B-A3B | 12 | 32768 | q4_0 | ~380 | ~13 |
@@ -141,6 +142,8 @@ el máximo estable y el resto se ejecuta en CPU. Por eso su generación es mucho
 más lenta que la de los modelos de 8B. `ngl` más alto o dos slots (`-np 2`)
 provocan `cudaMalloc failed`; los perfiles ya evitan ambos casos.
 
-Los ocho GGUF y el Space se validaron lanzando su comando real y haciendo una
+Los nueve GGUF y el Space se validaron lanzando su comando real y haciendo una
 petición HTTP: todos responden texto, y Nemotron, Qwen3.5-MTP y Qwen3.6 también
-responden correctamente a imágenes con su `mmproj`.
+responden correctamente a imágenes con su `mmproj`. Gemma 4 usa la arquitectura
+`gemma4`, soportada por el `llama.cpp` fijado en este repo (b10068), y entra
+completa en los 6 GB con caché `f16`.

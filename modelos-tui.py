@@ -101,6 +101,8 @@ class LogSession:
     lock: threading.Lock = field(default_factory=threading.Lock)
     reader: threading.Thread | None = None
     rc: int | None = None
+    ended_logged: bool = False
+    interrupted: bool = False
     follow: bool = True
     scroll: int = 0
     kill_at: float | None = None
@@ -293,6 +295,18 @@ def base_config(model: ModelInfo, mmproj_names: list[str]) -> dict[str, Any]:
             "ctx": "4096",
             "ngl": "18",
             "parallel": "1",
+            "cpu_moe": False,
+        })
+    elif "gemma-4" in model.name.lower():
+        # E4B IQ4_XS (~5,1 GB): cabe entero en 6 GB. La caché f16 es más
+        # rápida que q4_0 y todavía sobra memoria para 8K de contexto.
+        cfg.update({
+            "mode": "server",
+            "ctx": "8192",
+            "ngl": "999",
+            "parallel": "1",
+            "cache_k": "f16",
+            "cache_v": "f16",
             "cpu_moe": False,
         })
     elif "gemma" in model.name.lower():
@@ -1173,6 +1187,7 @@ class App:
         return self._pid_alive(session.external_pid)
 
     def _terminate_log_process(self, session: LogSession) -> None:
+        session.interrupted = True
         if not self._session_alive(session):
             return
         if session.systemd == "user":
@@ -1489,12 +1504,15 @@ class App:
                 h, w = std.getmaxyx()
                 proc = session.proc
                 alive = self._session_alive(session)
-                if not alive and session.rc is None:
-                    rc = proc.returncode if proc is not None else 0
+                if not alive and not session.ended_logged:
+                    rc = proc.returncode if proc is not None else None
+                    if rc is None:
+                        rc = 130 if session.interrupted else 0
                     if session.reader is not None:
                         session.reader.join(timeout=0.2)
                     with session.lock:
                         session.rc = rc
+                        session.ended_logged = True
                         session.lines.append(f"[proceso terminado con código {rc}]")
                 if session.kill_at is not None and time.monotonic() >= session.kill_at and alive:
                     self._kill_log_process(session)
@@ -1524,7 +1542,9 @@ class App:
                     continue
                 if key in (ord("q"), 27):
                     if not alive and session.rc is None:
-                        session.rc = proc.returncode if proc is not None else 0
+                        rc = proc.returncode if proc is not None else None
+                        session.rc = rc if rc is not None else (130 if session.interrupted else 0)
+                        session.ended_logged = True
                     return session.rc or 0
                 if key in (10, 13, curses.KEY_ENTER) and state.startswith("TERMINADO"):
                     return session.rc or 0
