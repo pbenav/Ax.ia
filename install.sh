@@ -315,6 +315,7 @@ step_llama() {
 MODEL_LABELS=(
     "DeepSeek-Coder-V2-Lite-Instruct.IQ4_NL.gguf"
     "Llama3.8B-prova.Q5_K_M.gguf"
+    "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
     "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q5_K_XL.gguf"
     "Qwen2.5-Coder-32B-Instruct-IQ4_NL.gguf"
     "Qwen3.5-35B-A3B-UD-IQ4_XS-MTP.gguf"
@@ -333,6 +334,7 @@ MODEL_LABELS=(
 MODEL_URLS=(
     "$HF/RichardErkhov/deepseek-ai_-_DeepSeek-Coder-V2-Lite-Instruct-gguf/resolve/main/DeepSeek-Coder-V2-Lite-Instruct.IQ4_NL.gguf?download=true"
     "$HF/mradermacher/Llama3.8B-prova-GGUF/resolve/main/Llama3.8B-prova.Q5_K_M.gguf?download=true"
+    "$HF/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/resolve/main/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf?download=true"
     "$HF/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF/resolve/main/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q5_K_XL.gguf?download=true"
     "$HF/bartowski/Qwen2.5-Coder-32B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-32B-Instruct-IQ4_NL.gguf?download=true"
     "$HF/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/main/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf?download=true"
@@ -351,6 +353,7 @@ MODEL_URLS=(
 MODEL_DESTS=(
     "$MODELS_DIR/DeepSeek-Coder-V2-Lite-Instruct.IQ4_NL.gguf"
     "$MODELS_DIR/Llama3.8B-prova.Q5_K_M.gguf"
+    "$MODELS_DIR/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
     "$MODELS_DIR/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q5_K_XL.gguf"
     "$MODELS_DIR/Qwen2.5-Coder-32B-Instruct-IQ4_NL.gguf"
     "$MODELS_DIR/Qwen3.5-35B-A3B-UD-IQ4_XS-MTP.gguf"
@@ -369,6 +372,7 @@ MODEL_DESTS=(
 MODEL_SHAS=(
     "7cbcbd5f97e87250629fd9ebe7f82d7f5dcc61c7842816e3cc01cc2a1d7339f9"
     "8b011ec77def5318fbcb529205939f6d3154429472f70cf086670ae3718c4c34"
+    "7b064f5842bf9532c91456deda288a1b672397a54fa729aa665952863033557c"
     "e79fc43c104cd127626b5ed6b4a6d9a3ac108518bb3842c580d399a849cd0cb6"
     "6f838cb11b6d59486db5ba67e4e86db2dd462a07c41e5ce3e013ef9cc9eed2fc"
     "df27a780435b7b45c2597536112ea3cb091f8544c3d0c3318d9f4258b31f7adf"

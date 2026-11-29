@@ -206,6 +206,22 @@ def base_config(model: ModelInfo, mmproj_names: list[str]) -> dict[str, Any]:
             "spec": "draft-mtp",
             "mmproj": "mmproj-BF16-mtp.gguf" if "mmproj-BF16-mtp.gguf" in mmproj_names else "auto",
         })
+    elif "meta-llama-3.1-8b-instruct" in model.name.lower():
+        # Llama 3.1 8B Instruct Q4_K_M (~4,9 GB): cabe entero en 6 GB con
+        # caché q4_0 y un contexto moderado. El checkpoint 'prova' era
+        # degenerado; este es el sustituto oficial.
+        cfg.update({
+            "mode": "server",
+            "ctx": "8192",
+            "ngl": "999",
+            "parallel": "1",
+            "cache_k": "q4_0",
+            "cache_v": "q4_0",
+            "cpu_moe": False,
+            "top_p": "0.9",
+            "top_k": "40",
+            "min_p": "0.05",
+        })
     elif "llama3.8b-prova" in model.name.lower():
         # 8B en Q5_K_M: 32 capas en GPU dejan hueco para la caché q4_0
         # y los buffers CUDA; 999 provoca cudaMalloc failed en 6 GB.
