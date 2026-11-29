@@ -89,6 +89,14 @@ seleccionado, esté activo o ya cerrado. Para lanzar un modelo distinto, mueve l
 selección a ese modelo y pulsa `Enter` (vía servicio) o `s` (directo). La ayuda
 siempre muestra esas teclas, aunque haya un mensaje de error en pantalla.
 
+Al sustituir un modelo se cierran también los **procesos asociados** que él
+lanzó: antes de señalizar al padre se capturan sus descendientes (aunque usen
+`setsid`, como el ComfyUI que arranca el Space Qwen-Image) y se les envía
+`SIGTERM`, escalando a `SIGKILL` si no mueren. Un ComfyUI que ya estuviera
+abierto y esté siendo **reutilizado** por el Space no es descendiente y no se
+toca. El visor del modelo nuevo usa `journalctl -n 0`, así que no hereda las
+últimas 200 líneas del modelo anterior, y marca `=== Lanzando ... ===`.
+
 Si un servidor o Space quedó arrancado por una TUI anterior, la TUI lo detecta
 como **proceso externo**: muestra su PID real y permite terminarlo con `Ctrl+C`.
 No se puede recuperar el log de esa sesión anterior porque el lector murió con

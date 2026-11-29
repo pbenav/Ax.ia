@@ -104,6 +104,9 @@ class LogSession:
     ended_logged: bool = False
     interrupted: bool = False
     stopping: bool = False
+    # Hijos lanzados por el modelo (p. ej. el ComfyUI de un Space). Se
+    # capturan ANTES de señalizar al padre, para no perder la filiación.
+    child_pids: set[int] = field(default_factory=set)
     follow: bool = True
     scroll: int = 0
     kill_at: float | None = None
@@ -1249,6 +1252,33 @@ class App:
             return False
 
     @staticmethod
+    def _descendant_pids(root: int) -> set[int]:
+        """Hijos vivos del objetivo, aunque estén en otra sesión (setsid)."""
+        children: dict[int, list[int]] = {}
+        try:
+            entries = list(os.scandir("/proc"))
+        except OSError:
+            return set()
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            try:
+                fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+                ppid = int(fields[1])
+            except (OSError, ValueError, IndexError):
+                continue
+            children.setdefault(ppid, []).append(pid)
+        found: set[int] = set()
+        stack = [root]
+        while stack:
+            for child in children.get(stack.pop(), []):
+                if child not in found and child not in (os.getpid(), os.getppid()):
+                    found.add(child)
+                    stack.append(child)
+        return found
+
+    @staticmethod
     def _signal_pid_group(pid: int, sig: int) -> None:
         """Señaliza el grupo del objetivo sin alcanzar al grupo de la TUI."""
         if pid <= 0 or pid == os.getpid():
@@ -1364,6 +1394,9 @@ class App:
         if session.stopping:
             return
         session.stopping = True
+        # Antes de señalizar al padre: si el Space lanzó ComfyUI con setsid,
+        # al morir el padre el hijo se re-parenta y ya no podríamos encontrarlo.
+        self._capture_children(session)
         self._show_stopping(session, reason)
         pid = self._session_pid(session)
         if self._session_alive(session):
@@ -1381,9 +1414,59 @@ class App:
                 session.proc.send_signal(signal.SIGINT)
             except (OSError, ValueError):
                 pass
+        self._stop_children(session)
         session.kill_at = None
         # Las pulsaciones hechas durante la espera no deben filtrarse al menú.
         self._flush_typeahead()
+
+    def _capture_children(self, session: LogSession) -> None:
+        """Guarda los hijos antes de matar al padre (si no, se huérfanan)."""
+        pid = self._session_pid(session)
+        if pid:
+            session.child_pids |= self._descendant_pids(pid)
+
+    def _stop_children(self, session: LogSession, wait: float = 5.0) -> bool:
+        """Termina los programas asociados al modelo, sin tocar los ajenos.
+
+        Solo afecta a descendientes capturados del proceso lanzado: si un
+        Space reutiliza un ComfyUI que ya estaba abierto, ese no es hijo y
+        queda intacto. Los que sí se lanzaron desde el Space (start_new_session
+        incluido) se paran con TERM y, si insisten, con KILL.
+        """
+        self._capture_children(session)
+        pids = {
+            p for p in session.child_pids
+            if p not in (os.getpid(), os.getppid()) and self._pid_alive(p)
+        }
+        if not pids:
+            return True
+        with session.lock:
+            session.lines.append(
+                f"[cerrando {len(pids)} proceso(s) asociado(s) al modelo...]"
+            )
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            pids = {p for p in pids if self._pid_alive(p)}
+            if not pids:
+                return True
+            time.sleep(0.1)
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            pids = {p for p in pids if self._pid_alive(p)}
+            if not pids:
+                return True
+            time.sleep(0.1)
+        return not pids
 
     def _kill_log_process(self, session: LogSession) -> None:
         pid = self._session_pid(session)
@@ -1400,6 +1483,7 @@ class App:
             self._terminated_pids.add(pid)
             if self._session_alive(session):
                 self._signal_pid_group(pid, signal.SIGKILL)
+        self._stop_children(session, wait=1)
         if session.proc is not None and session.proc.poll() is None:
             try:
                 session.proc.kill()
@@ -1551,6 +1635,12 @@ class App:
                         session.proc.wait(timeout=2)
                     except subprocess.TimeoutExpired:
                         pass
+        # La sesión podía haber terminado antes pero dejar hijos vivos (un
+        # ComfyUI lanzado por el Space, por ejemplo): se recogen también.
+        for candidata in (self.active_log, self.last_log):
+            if candidata is not None and candidata is not session:
+                self._capture_children(candidata)
+                self._stop_children(candidata)
         # Red de seguridad: la sesión podía ser externa y pertenecer al
         # servicio, o el servicio podía estar activo sin sesión adoptada.
         if self._user_service_active():
@@ -1563,6 +1653,10 @@ class App:
             self._stop_system_service()
         self._refresh_active_log()
         if etiqueta:
+            # El log del modelo anterior ya no debe reabrirse con v/Enter:
+            # confundirlo con el nuevo era lo que parecía un visor colgado.
+            self.active_log = None
+            self.last_log = None
             self.msg = f"Proceso anterior terminado: {etiqueta}"
         return not (self._user_service_active() or self._system_service_active())
 
@@ -1615,7 +1709,9 @@ class App:
         session.reader.start()
         return session
 
-    def _adopt_systemd_session(self, force: bool = False) -> LogSession | None:
+    def _adopt_systemd_session(
+        self, force: bool = False, tail: int = 200,
+    ) -> LogSession | None:
         """Reconoce el modelo levantado por systemctl (usuario o sistema)."""
         if not force and self.active_log is not None:
             return None
@@ -1625,7 +1721,7 @@ class App:
             pid = self._user_service_pid()
             journal = [
                 "journalctl", "--user", "-u", USER_SERVICE,
-                "-f", "-n", "200", "--no-pager", "-o", "cat",
+                "-f", "-n", str(tail), "--no-pager", "-o", "cat",
             ]
             session = self._start_follow_process(
                 label, journal, systemd="user", service_pid=pid, external_pid=pid,
@@ -1823,7 +1919,10 @@ class App:
         session = self.active_log or self.last_log
         if session is None:
             return False
-        return self.model.name in session.label or session.label == USER_SERVICE
+        # Igualdad exacta: un nombre genérico (ax-ia-model.service) o un
+        # modelo parecido no debía hacer que Enter reabriera el log viejo
+        # en vez de lanzar el modelo seleccionado.
+        return session.label == self.model.name
 
     def show_active_log(self) -> None:
         self._refresh_active_log()
@@ -1853,10 +1952,15 @@ class App:
             print("Comando: " + self.command_str(args, env))
             return 0
         self._refresh_active_log()
-        session = self._adopt_systemd_session(force=True)
+        # Al sustituir un modelo, el journal del mismo unit todavía contiene
+        # los últimos 200 renglones del anterior: aquí solo interesan los
+        # nuevos. La adopción al abrir la TUI sigue usando -n 200.
+        session = self._adopt_systemd_session(force=True, tail=0)
         if session is None:
             self.msg = "El servicio está activo pero no se pudo abrir su log"
             return 1
+        with session.lock:
+            session.lines.append(f"=== Lanzando {model.name} ===")
         rc = self._log_viewer(session)
         still_alive = self._active_child_alive()
         self._refresh_active_log()
@@ -2241,7 +2345,9 @@ class App:
             f"{USER_SERVICE} (systemctl --user). Con linger activo vuelve a",
             "arrancar solo tras un reinicio; Ctrl+C lo detiene.",
             "Si hay un servicio activo al abrir la TUI, se adopta y su log",
-            "se lee con journalctl. Enter con otro modelo lo sustituye.",
+            "se lee con journalctl. Enter con otro modelo lo sustituye:",
+            "se paran también sus hijos (ComfyUI del Space), sin tocar los ajenos.",
+            "El log del modelo nuevo empieza vacío (-n 0), sin el tail del anterior.",
             "s lanza en primer plano sin servicio; --no-service hace lo mismo.",
             f"Antes de lanzar se para {self.service_name} si estuviera activo.",
             "Modo server escucha en host:puerto; usa --alias como nombre de API.",
