@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import curses
+import hashlib
 import json
 import locale
 import os
@@ -28,6 +29,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import textwrap
@@ -46,6 +48,7 @@ LEGACY_STATE_PATH = Path.home() / ".config" / "ax-llama-tui" / "state.json"
 DB_VERSION = 3
 DEFAULT_PRESET = "default"
 DEFAULT_SERVICE = "llama-server.service"
+USER_SERVICE = "ax-ia-model.service"
 LOG_MAX_LINES = 5000
 LOG_TICK_MS = 200
 
@@ -92,6 +95,8 @@ class LogSession:
     args: list[str]
     proc: subprocess.Popen[str] | None = None
     external_pid: int | None = None
+    systemd: str | None = None  # "user" | "system" | None
+    service_pid: int | None = None
     lines: deque[str] = field(default_factory=lambda: deque(maxlen=LOG_MAX_LINES))
     lock: threading.Lock = field(default_factory=threading.Lock)
     reader: threading.Thread | None = None
@@ -318,6 +323,9 @@ class App:
         self.service_name = service_name
         self.stop_service = stop_service
         self.service_active = self._service_is_active()
+        self.service_note = ""
+        self.active_path = (self.base / "active-model.json").resolve()
+        self.user_service_active = self._user_service_active()
         self.bin_dir = self.base / "llama.cpp" / "build" / "bin"
         self.cli_bin = self.bin_dir / "llama-cli"
         self.server_bin = self.bin_dir / "llama-server"
@@ -411,6 +419,285 @@ class App:
                 pass
             self.init_curses()
         return ok
+
+    # -- servicio de usuario (arranque automático) --------------------------
+
+    def _systemctl_user(self, *args: str) -> subprocess.CompletedProcess[str]:
+        cmd = ["systemctl", "--user", *args]
+        try:
+            return subprocess.run(
+                cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                check=False,
+            )
+        except OSError as exc:
+            return subprocess.CompletedProcess(cmd, 127, "", str(exc))
+
+    def _user_service_active(self) -> bool:
+        return self._systemctl_user("is-active", "--quiet", USER_SERVICE).returncode == 0
+
+    def _user_service_pid(self) -> int | None:
+        out = self._systemctl_user("show", "-p", "MainPID", "--value", USER_SERVICE).stdout.strip()
+        try:
+            pid = int(out)
+        except ValueError:
+            return None
+        return pid or None
+
+    def _system_service_active(self) -> bool:
+        try:
+            return subprocess.run(
+                ["systemctl", "is-active", "--quiet", self.service_name],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            ).returncode == 0
+        except OSError:
+            return False
+
+    def _system_service_pid(self) -> int | None:
+        try:
+            out = subprocess.run(
+                ["systemctl", "show", "-p", "MainPID", "--value", self.service_name],
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
+            ).stdout.strip()
+            pid = int(out)
+        except (OSError, ValueError):
+            return None
+        return pid or None
+
+    def ensure_user_unit(self) -> bool:
+        """Crea el unit de usuario; con linger arranca tras reboot sin sudo."""
+        unit_dir = Path.home() / ".config" / "systemd" / "user"
+        unit = unit_dir / USER_SERVICE
+        base_s = str(self.base).replace("%", "%%")
+        exe_s = str(self.base / "modelos-tui.py").replace("%", "%%")
+        content = (
+            "[Unit]\n"
+            "Description=Ax.ia - modelo activo (llama.cpp / Space)\n"
+            "After=network-online.target\n"
+            "Wants=network-online.target\n"
+            "\n"
+            "[Service]\n"
+            "Type=simple\n"
+            f"WorkingDirectory={base_s}\n"
+            "Environment=PYTHONUNBUFFERED=1\n"
+            f"ExecStart={exe_s} --service-run\n"
+            "Restart=on-failure\n"
+            "RestartSec=5\n"
+            "StandardOutput=journal\n"
+            "StandardError=journal\n"
+            "\n"
+            "[Install]\n"
+            "WantedBy=default.target\n"
+        )
+        try:
+            unit_dir.mkdir(parents=True, exist_ok=True)
+            if not unit.is_file() or unit.read_text(encoding="utf-8") != content:
+                tmp = unit.with_name(unit.name + ".tmp")
+                tmp.write_text(content, encoding="utf-8")
+                tmp.replace(unit)
+        except OSError as exc:
+            self.msg = f"No se pudo crear {unit}: {exc}"
+            return False
+        r = self._systemctl_user("daemon-reload")
+        if r.returncode != 0:
+            self.msg = f"systemctl --user daemon-reload falló: {r.stderr.strip()}"
+            return False
+        linger_user = os.environ.get("USER") or str(os.getuid())
+        try:
+            subprocess.run(
+                ["loginctl", "enable-linger", linger_user],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            )
+        except OSError:
+            pass
+        return True
+
+    def _read_active_model(self) -> dict[str, Any] | None:
+        try:
+            data = json.loads(self.active_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    @staticmethod
+    def _fingerprint(
+        model_name: str, preset: str | None, args: list[str], cwd: str,
+        env: dict[str, str],
+    ) -> str:
+        blob = json.dumps(
+            {"model": model_name, "preset": preset, "args": args, "cwd": cwd, "env": env},
+            ensure_ascii=False, sort_keys=True,
+        )
+        return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+    def _save_active_data(self, data: dict[str, Any]) -> bool:
+        try:
+            self.active_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.active_path.with_name(self.active_path.name + ".tmp")
+            tmp.write_text(
+                json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            tmp.replace(self.active_path)
+            return True
+        except OSError as exc:
+            self.msg = f"No se pudo guardar {self.active_path.name}: {exc}"
+            return False
+
+    def _write_active_model(
+        self, model: ModelInfo, args: list[str], env: dict[str, str] | None,
+        preset: str | None = None,
+    ) -> bool:
+        args_s = [str(a) for a in args]
+        env_s = {str(k): str(v) for k, v in (env or {}).items()}
+        cwd = str(model.path.parent if model.kind == "space" else self.base)
+        preset_s = preset or self.active_preset(model)
+        data = {
+            "version": 1,
+            "model": model.name,
+            "kind": model.kind,
+            "preset": preset_s,
+            "args": args_s,
+            "cwd": cwd,
+            "env": env_s,
+            "updated": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "fingerprint": self._fingerprint(model.name, preset_s, args_s, cwd, env_s),
+        }
+        return self._save_active_data(data)
+
+    def _write_active_model_from_args(self, label: str, args: list[str]) -> bool:
+        args_s = [str(a) for a in args]
+        cwd = str(self.base)
+        env_s: dict[str, str] = {}
+        data = {
+            "version": 1,
+            "model": label,
+            "kind": "externo",
+            "preset": "default",
+            "args": args_s,
+            "cwd": cwd,
+            "env": env_s,
+            "updated": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "fingerprint": self._fingerprint(label, "default", args_s, cwd, env_s),
+        }
+        return self._save_active_data(data)
+
+    @staticmethod
+    def _command_port(args: list[str], env: dict[str, str] | None) -> int | None:
+        for key in ("GRADIO_SERVER_PORT", "PORT"):
+            if env and key in env:
+                try:
+                    return int(str(env[key]))
+                except ValueError:
+                    pass
+        for i, arg in enumerate(args[:-1]):
+            if arg in ("--port", "--server-port"):
+                try:
+                    return int(args[i + 1])
+                except ValueError:
+                    pass
+        return None
+
+    @staticmethod
+    def _port_available(port: int | None) -> bool:
+        if not port:
+            return True
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind(("0.0.0.0", port))
+                return True
+            except OSError:
+                return False
+
+    def _start_user_service(
+        self, port: int | None, restart: bool, defer_if_busy: bool = False,
+    ) -> bool:
+        if not self._port_available(port) and not self._user_service_active():
+            note = f"Puerto {port} ocupado; {USER_SERVICE} queda habilitado pero no arranca ahora"
+            self.service_note = note
+            self.msg = note
+            return defer_if_busy
+        r = self._systemctl_user("enable", USER_SERVICE)
+        if r.returncode != 0:
+            self.msg = f"No se pudo habilitar {USER_SERVICE}: {r.stderr.strip()}"
+            return False
+        if self._user_service_active() and not restart:
+            self.user_service_active = True
+            return True
+        action = "restart" if self._user_service_active() else "start"
+        r = self._systemctl_user(action, USER_SERVICE)
+        if r.returncode != 0:
+            self.msg = f"systemctl --user {action} falló: {r.stderr.strip()}"
+            return False
+        self.user_service_active = self._user_service_active()
+        return True
+
+    def configure_user_service(
+        self, model: ModelInfo, args: list[str], env: dict[str, str] | None,
+        *, restart: bool | None = None, defer_if_busy: bool = False,
+    ) -> bool:
+        if not self.ensure_user_unit():
+            return False
+        if not self._write_active_model(model, args, env):
+            return False
+        do_restart = self._user_service_active() if restart is None else restart
+        return self._start_user_service(
+            self._command_port([str(a) for a in args], env), do_restart, defer_if_busy,
+        )
+
+    def stop_user_service(self) -> bool:
+        if not self._user_service_active():
+            return True
+        r = self._systemctl_user("stop", USER_SERVICE)
+        self.user_service_active = self._user_service_active()
+        return r.returncode == 0 and not self.user_service_active
+
+    def bootstrap_service(self) -> int:
+        """Prepara el unit, el modelo activo y lo habilita para el próximo boot."""
+        if not self.ensure_user_unit():
+            print(self.msg or "No se pudo preparar el servicio de usuario", file=sys.stderr)
+            return 1
+        data = self._read_active_model()
+        if not data or not data.get("args"):
+            external = self._detect_external_session()
+            if external is not None and external.args and external.systemd is None:
+                label = re.sub(r"\s*\(externo\)$", "", external.label)
+                self._write_active_model_from_args(label, external.args)
+            else:
+                model = next(
+                    (m for m in self.models if m.name == "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"),
+                    None,
+                ) or next((m for m in self.models if m.kind == "model"), None)
+                if model is None:
+                    print(f"No hay modelos en {self.base / 'models'}", file=sys.stderr)
+                    return 1
+                cfg = self.config_for(model)
+                self._write_active_model(
+                    model, self.build_command(model, cfg), self.build_env(cfg, model),
+                    self.active_preset(model),
+                )
+            data = self._read_active_model() or {}
+        args = [str(a) for a in (data.get("args") or [])]
+        if not args:
+            print(f"Configuración de modelo inválida en {self.active_path}", file=sys.stderr)
+            return 1
+        env = {str(k): str(v) for k, v in (data.get("env") or {}).items()}
+        active = self._user_service_active()
+        restart = False
+        if active:
+            current = self._fingerprint(
+                str(data.get("model") or ""), str(data.get("preset") or ""),
+                args, str(data.get("cwd") or self.base), env,
+            )
+            restart = data.get("fingerprint") != current
+        ok = self._start_user_service(self._command_port(args, env), restart, defer_if_busy=True)
+        enabled = self._systemctl_user("is-enabled", USER_SERVICE).stdout.strip() or "desconocido"
+        state = "activo" if self._user_service_active() else "inactivo"
+        print(f"{USER_SERVICE}: {state}, enabled={enabled}, config={self.active_path}")
+        print(f"Modelo activo: {data.get('model')}")
+        if self.service_note:
+            print(self.service_note)
+        return 0 if ok else 1
 
     def _migrate_legacy(self) -> dict[str, Any]:
         """Importa el antiguo state.json (solo overrides) al formato con perfiles."""
@@ -810,11 +1097,17 @@ class App:
 
     @staticmethod
     def _session_pid(session: LogSession) -> int | None:
+        if session.systemd:
+            return session.service_pid or session.external_pid
         if session.proc is not None:
             return session.proc.pid
         return session.external_pid
 
     def _session_alive(self, session: LogSession) -> bool:
+        if session.systemd == "user":
+            return self._user_service_active()
+        if session.systemd == "system":
+            return self._system_service_active()
         if session.proc is not None:
             return session.proc.poll() is None
         return self._pid_alive(session.external_pid)
@@ -822,16 +1115,39 @@ class App:
     def _terminate_log_process(self, session: LogSession) -> None:
         if not self._session_alive(session):
             return
-        pid = self._session_pid(session)
-        if pid:
+        if session.systemd == "user":
+            self.stop_user_service()
+        elif session.systemd == "system":
+            cmd = ["systemctl", "stop", self.service_name]
+            if shutil.which("sudo"):
+                cmd.insert(0, "sudo")
+            subprocess.call(cmd)
+            self.service_active = self._system_service_active()
+        elif (pid := self._session_pid(session)):
             self._signal_pid_group(pid, signal.SIGINT)
-        session.kill_at = time.monotonic() + 2.0
+        # El lector de journalctl es un proceso aparte: se cierra con el servicio.
+        if session.proc is not None and session.proc.poll() is None:
+            try:
+                session.proc.send_signal(signal.SIGINT)
+            except (OSError, ValueError):
+                pass
+        session.kill_at = None
 
     def _kill_log_process(self, session: LogSession) -> None:
-        if self._session_alive(session):
-            pid = self._session_pid(session)
-            if pid:
-                self._signal_pid_group(pid, signal.SIGKILL)
+        if session.systemd == "user":
+            self._systemctl_user("kill", "-s", "KILL", USER_SERVICE)
+        elif session.systemd == "system":
+            cmd = ["systemctl", "kill", "-s", "KILL", self.service_name]
+            if shutil.which("sudo"):
+                cmd.insert(0, "sudo")
+            subprocess.call(cmd)
+        elif self._session_alive(session) and (pid := self._session_pid(session)):
+            self._signal_pid_group(pid, signal.SIGKILL)
+        if session.proc is not None and session.proc.poll() is None:
+            try:
+                session.proc.kill()
+            except OSError:
+                pass
         session.kill_at = None
 
     def _refresh_active_log(self) -> None:
@@ -841,7 +1157,11 @@ class App:
             return
         if not self._session_alive(session):
             if session.rc is None:
-                session.rc = session.proc.returncode if session.proc is not None else 0
+                session.rc = (
+                    session.proc.returncode
+                    if session.proc is not None and session.proc.poll() is not None
+                    else 0
+                )
             session.kill_at = None
             self.last_log = session
             self.active_log = None
@@ -910,6 +1230,7 @@ class App:
 
     def _confirm_stop_active(self) -> bool:
         """Evita lanzar dos modelos a la vez desde la TUI."""
+        self._adopt_systemd_session()
         self._adopt_external_process()
         self._refresh_active_log()
         session = self.active_log
@@ -941,11 +1262,15 @@ class App:
         self._refresh_active_log()
         return True
 
-    def _start_log_process(self, model: ModelInfo, args: list[str], env: dict[str, str] | None) -> LogSession:
-        cwd = str(model.path.parent) if model.kind == "space" else str(self.base)
+    def _start_follow_process(
+        self, label: str, args: list[str], env: dict[str, str] | None = None,
+        *, cwd: str | None = None, systemd: str | None = None,
+        service_pid: int | None = None, external_pid: int | None = None,
+        notes: list[str] | None = None,
+    ) -> LogSession:
         proc = subprocess.Popen(
             args,
-            cwd=cwd,
+            cwd=cwd or str(self.base),
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -955,7 +1280,12 @@ class App:
             bufsize=1,
             start_new_session=True,
         )
-        session = LogSession(label=model.name, args=list(args), proc=proc)
+        session = LogSession(
+            label=label, args=list(args), proc=proc, systemd=systemd,
+            service_pid=service_pid, external_pid=external_pid,
+        )
+        if notes:
+            session.lines.extend(notes)
 
         def read_output() -> None:
             stdout = proc.stdout
@@ -976,10 +1306,53 @@ class App:
                     pass
 
         session.reader = threading.Thread(
-            target=read_output, daemon=True, name=f"log-{model.name}"
+            target=read_output, daemon=True, name=f"log-{label}"
         )
         session.reader.start()
         return session
+
+    def _adopt_systemd_session(self, force: bool = False) -> LogSession | None:
+        """Reconoce el modelo levantado por systemctl (usuario o sistema)."""
+        if not force and self.active_log is not None:
+            return None
+        if self._user_service_active():
+            data = self._read_active_model() or {}
+            label = str(data.get("model") or USER_SERVICE)
+            pid = self._user_service_pid()
+            journal = [
+                "journalctl", "--user", "-u", USER_SERVICE,
+                "-f", "-n", "200", "--no-pager", "-o", "cat",
+            ]
+            session = self._start_follow_process(
+                label, journal, systemd="user", service_pid=pid, external_pid=pid,
+                notes=[
+                    f"Servicio de usuario {USER_SERVICE} activo (PID {pid or '-'}).",
+                    "Ctrl+C detiene el servicio con systemctl --user stop.",
+                    f"Configuración actual: {self.active_path}",
+                ],
+            )
+            self.active_log = session
+            self.last_log = session
+            return session
+        if self._system_service_active():
+            pid = self._system_service_pid()
+            session = LogSession(
+                label=f"{self.service_name} (systemd)",
+                args=["systemctl", "status", self.service_name],
+                systemd="system", service_pid=pid, external_pid=pid,
+            )
+            session.lines.extend([
+                f"Servicio de sistema {self.service_name} activo (PID {pid or '-'}).",
+                "El log del sistema puede requerir permisos; Ctrl+C intenta pararlo.",
+            ])
+            self.active_log = session
+            self.last_log = session
+            return session
+        return None
+
+    def _start_log_process(self, model: ModelInfo, args: list[str], env: dict[str, str] | None) -> LogSession:
+        cwd = str(model.path.parent) if model.kind == "space" else str(self.base)
+        return self._start_follow_process(model.name, args, env, cwd=cwd)
 
     def _render_log_view(self, std: Any, session: LogSession, state: str) -> None:
         h, w = std.getmaxyx()
@@ -994,7 +1367,9 @@ class App:
             return
 
         pid = self._session_pid(session) or "-"
-        if session.external_pid:
+        if session.systemd:
+            pid = f"{pid} ({session.systemd})"
+        elif session.external_pid:
             pid = f"{pid} (externo)"
         follow = "SIGUIENDO" if session.follow else "PAUSADO"
         self.put(
@@ -1136,7 +1511,37 @@ class App:
         else:
             self.msg = f"{session.label}: log cerrado (código {rc})"
 
-    def run_command(self, model: ModelInfo, args: list[str], restore_tui: bool = True, env: dict[str, str] | None = None) -> int:
+    def _run_via_user_service(
+        self, model: ModelInfo, args: list[str], env: dict[str, str] | None,
+        restore_tui: bool,
+    ) -> int:
+        if not self.configure_user_service(model, args, env, restart=True):
+            if not restore_tui:
+                print(self.msg or "No se pudo configurar el servicio de usuario", file=sys.stderr)
+            return 1
+        if not restore_tui:
+            print(f"{USER_SERVICE}: configurado con {model.name}.")
+            print("Arranque automático habilitado (systemctl --user + linger).")
+            print("Comando: " + self.command_str(args, env))
+            return 0
+        self._refresh_active_log()
+        session = self._adopt_systemd_session(force=True)
+        if session is None:
+            self.msg = "El servicio está activo pero no se pudo abrir su log"
+            return 1
+        rc = self._log_viewer(session)
+        still_alive = self._active_child_alive()
+        self._refresh_active_log()
+        if still_alive:
+            self.msg = f"{model.name}: servicio activo; pulsa v para volver al log"
+        else:
+            self.msg = f"{model.name}: servicio terminado (código {rc})"
+        return rc
+
+    def run_command(
+        self, model: ModelInfo, args: list[str], restore_tui: bool = True,
+        env: dict[str, str] | None = None, use_service: bool = True,
+    ) -> int:
         if restore_tui and not self._confirm_stop_active():
             self.msg = "Lanzamiento cancelado: ya hay un proceso activo"
             return 130
@@ -1147,6 +1552,8 @@ class App:
             else:
                 print(error, file=sys.stderr)
             return 1
+        if use_service:
+            return self._run_via_user_service(model, args, env, restore_tui)
 
         if not restore_tui:
             print("\n" + self.command_str(args, env) + "\n", flush=True)
@@ -1254,8 +1661,15 @@ class App:
         n_models = sum(1 for m in self.models if m.kind == "model")
         self.put(std, 0, 1, " AX.IA  ·  llama.cpp TUI ", self.color(2, curses.A_BOLD))
         self.put(std, 0, 30, f"modelos: {n_models}  spaces: {len(self.spaces)}", self.color(1))
-        service_state = "activo" if self.service_active else ("parado" if self.stop_service else "no gestionado")
-        self.put(std, 0, 55, f"servicio: {service_state}", self.color(5 if self.service_active else 4))
+        svc = []
+        if self.user_service_active:
+            svc.append("ax-ia=activo")
+        elif self.stop_service:
+            svc.append("ax-ia=parado")
+        if self.service_active:
+            svc.append("sistema=activo")
+        service_state = " ".join(svc) or "sin servicio"
+        self.put(std, 0, 55, f"servicio: {service_state}", self.color(5 if (self.user_service_active or self.service_active) else 4))
         kind_label = "SPACE" if self.model.kind == "space" else cfg["mode"]
         self.put(
             std, 1, 1,
@@ -1357,12 +1771,12 @@ class App:
         if self.active_log is not None or self.last_log is not None:
             log_key = "v=VOLVER AL LOG" if self._active_child_alive() else "v=VER ÚLTIMO LOG"
             help_line = (
-                f"{log_key}  ↑↓=mover  Tab=panel  Enter=lanza  "
+                f"{log_key}  ↑↓=mover  Tab=panel  Enter=servicio  s=directo  "
                 "e=on/off  p=ver  ?=ayuda  q=salir"
             )
         else:
             help_line = (
-                "v=log  ↑↓=mover  Tab=panel  Enter=lanza  "
+                "v=log  ↑↓=mover  Tab=panel  Enter=servicio  s=directo  "
                 "Espacio=cambia  e=on/off  p=ver  ?=ayuda  q=salir"
             )
         if self.msg:
@@ -1454,7 +1868,8 @@ class App:
             "",
             "Tab .......... cambia entre panel Modelos y Opciones",
             "↑ ↓ / j k .... mueve la selección del panel activo",
-            "Enter ........ en Modelos lanza; en Opciones edita el campo",
+            "Enter ........ en Modelos lanza vía systemctl; en Opciones edita",
+            "s ............ lanza directo, sin servicio (solo esta sesión)",
             "Espacio / → .. cambia perfiles y valores de listas/sí-no",
             "e ............ activa/desactiva el parámetro (se omite del comando)",
             "n ............ crea un perfil nuevo copiando el activo",
@@ -1469,7 +1884,7 @@ class App:
             "↑ ↓ .......... una línea; PgUp/PgDn .... una página",
             "Inicio/Fin ... primer/último fragmento del buffer",
             "f ............ activa/desactiva 'seguir' el log en tiempo real",
-            "Ctrl+C ....... SIGINT al proceso (y SIGKILL si no termina)",
+            "Ctrl+C ....... SIGINT al proceso; si es servicio, systemctl stop",
             "q / Esc ...... vuelve al menú; el proceso queda activo",
             "Enter ........ vuelve al menú cuando el proceso ha terminado",
             "El buffer conserva las últimas 5000 líneas; si crece,",
@@ -1477,8 +1892,13 @@ class App:
             "",
             f"Base de datos: {self.db_path}",
             "Cada modelo tiene un perfil 'default' y los que añadas.",
-            f"Al arrancar se para {self.service_name} (si está activo).",
-            "Usa --no-stop-service si quieres gestionar el servicio a mano.",
+            f"Enter guarda el modelo en {self.active_path.name} y usa",
+            f"{USER_SERVICE} (systemctl --user). Con linger activo vuelve a",
+            "arrancar solo tras un reinicio; Ctrl+C lo detiene.",
+            "Si hay un servicio activo al abrir la TUI, se adopta y su log",
+            "se lee con journalctl. Enter con otro modelo lo sustituye.",
+            "s lanza en primer plano sin servicio; --no-service hace lo mismo.",
+            f"Antes de lanzar se para {self.service_name} si estuviera activo.",
             "Modo server escucha en host:puerto; usa --alias como nombre de API.",
         ])
 
@@ -1554,7 +1974,7 @@ class App:
         self.save_value(self.model, field.key, value)
         self.msg = ""
 
-    def edit_current(self) -> None:
+    def edit_current(self, use_service: bool = True) -> None:
         if self.pane == "models":
             if self.models:
                 cfg = self.config_for(self.model)
@@ -1564,7 +1984,7 @@ class App:
                     self.msg = str(exc)
                     return
                 env = self.build_env(cfg, self.model)
-                self.run_command(self.model, args, env=env)
+                self.run_command(self.model, args, env=env, use_service=use_service)
             return
 
         field = self.visible_fields()[self.field_index]
@@ -1602,14 +2022,15 @@ class App:
         if not self.models:
             print(f"No se encontraron modelos .gguf en {self.base / 'models'}", file=sys.stderr)
             return 1
-        if not self.ensure_service_stopped(restore_tui=False):
-            print("No se pudo parar el servicio; no se abre la TUI.", file=sys.stderr)
-            return 1
+        self.service_active = self._system_service_active()
+        self.user_service_active = self._user_service_active()
         self.init_curses()
+        self._adopt_systemd_session()
         self._adopt_external_process()
         try:
             while True:
                 self._refresh_active_log()
+                self._adopt_systemd_session()
                 self._adopt_external_process()
                 self.render()
                 key = self.stdscr.getch() if self.stdscr else -1
@@ -1635,7 +2056,9 @@ class App:
                 elif key in (ord(" "),):
                     self.cycle()
                 elif key in (ord("\n"), curses.KEY_ENTER, 10, 13):
-                    self.edit_current()
+                    self.edit_current(use_service=True)
+                elif key == ord("s"):
+                    self.edit_current(use_service=False)
                 elif key == ord("p"):
                     self.show_preview()
                 elif key in (ord("v"), ord("V")):
@@ -1674,6 +2097,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--disable", action="append", default=[], metavar="CLAVE", help="omite un parámetro (repible)")
     p.add_argument("--enable", action="append", default=[], metavar="CLAVE", help="activa un parámetro (repible)")
     p.add_argument("--print", dest="print_cmd", action="store_true", help="solo imprime el comando")
+    p.add_argument("--no-service", action="store_true", help="lanza en primer plano, sin systemctl")
+    p.add_argument("--ensure-service", action="store_true", help="prepara el servicio de usuario y el modelo activo")
+    p.add_argument("--service-run", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--base", default=str(BASE), help="directorio base de la instalación")
     p.add_argument("--db", help="ruta del JSON de perfiles (por defecto <base>/modelos.json)")
     p.add_argument("--service", default=DEFAULT_SERVICE, help="servicio systemd a parar antes de lanzar")
@@ -1685,6 +2111,41 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+def service_run(app: App) -> int:
+    """ Ejecuta el modelo guardado; lo invoca el unit de usuario. """
+    try:
+        data = json.loads(app.active_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"No se pudo leer {app.active_path}: {exc}", file=sys.stderr)
+        return 2
+    if not isinstance(data, dict):
+        print(f"Configuración inválida en {app.active_path}", file=sys.stderr)
+        return 2
+    args = data.get("args")
+    if not isinstance(args, list) or not args or not all(isinstance(a, str) for a in args):
+        print(f"Comando inválido en {app.active_path}", file=sys.stderr)
+        return 2
+    binary = Path(args[0])
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        print(f"Ejecutable no disponible: {binary}", file=sys.stderr)
+        return 2
+    cwd = Path(str(data.get("cwd") or app.base))
+    if not cwd.is_dir():
+        cwd = app.base
+    env = os.environ.copy()
+    saved = data.get("env") or {}
+    if isinstance(saved, dict):
+        for key, value in saved.items():
+            if isinstance(key, str) and isinstance(value, (str, int, float, bool)):
+                env[key] = str(value)
+    os.chdir(cwd)
+    try:
+        os.execve(str(binary), args, env)
+    except OSError as exc:
+        print(f"No se pudo ejecutar {binary}: {exc}", file=sys.stderr)
+        return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     app = App(
@@ -1693,6 +2154,12 @@ def main(argv: list[str] | None = None) -> int:
         service_name=args.service,
         stop_service=not args.no_stop_service,
     )
+
+    if args.service_run:
+        return service_run(app)
+
+    if args.ensure_service:
+        return app.bootstrap_service()
 
     if args.list:
         if not app.models:
@@ -1749,7 +2216,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.print_cmd:
             print(app.command_str(cmd, env))
             return 0
-        return app.run_command(model, cmd, restore_tui=False, env=env)
+        return app.run_command(
+            model, cmd, restore_tui=False, env=env, use_service=not args.no_service,
+        )
 
     return app.run()
 

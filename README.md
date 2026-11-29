@@ -50,16 +50,19 @@ también en la máquina nueva.
 ./modelos-tui.py                            # abre la TUI
 ./modelos-tui.py --list                     # lista modelos y Spaces detectados
 ./modelos-tui.py --model <nombre> --print   # imprime el comando sin ejecutarlo
-./modelos-tui.py --model <nombre>           # lanza directamente sin TUI
+./modelos-tui.py --model <nombre>           # configura y arranca el servicio
+./modelos-tui.py --model <nombre> --no-service  # lanza en primer plano
+./modelos-tui.py --ensure-service           # prepara el modelo activo y lo habilita
 ```
 
 Opciones habituales: `--mode`, `--preset`, `--enable`, `--disable`, `--base`,
-`--db`, `--service`, `--no-stop-service`.
+`--db`, `--service`, `--no-stop-service`, `--no-service`, `--ensure-service`.
 
-Teclas principales: `Tab` cambia de panel, `↑↓/j k` mueve, `Enter` edita o lanza,
-`Espacio` cambia valores, `e` activa/desactiva un parámetro, `n/d/r` gestionan
-perfiles, `p` muestra el comando, `v` abre el visor de log, `i` instala
-dependencias del Space, `?` ayuda y `q` sale.
+Teclas principales: `Tab` cambia de panel, `↑↓/j k` mueve, `Enter` edita o lanza
+como servicio, `s` lanza directo sin servicio, `Espacio` cambia valores,
+`e` activa/desactiva un parámetro, `n/d/r` gestionan perfiles, `p` muestra el
+comando, `v` abre el visor de log, `i` instala dependencias del Space, `?` ayuda
+y `q` sale.
 
 ### Columnas del panel de modelos
 
@@ -84,6 +87,24 @@ la TUI que lo creó.
 
 Antes de lanzar cualquier modelo o Space se para `llama-server.service` si está
 activo. Los servidores escuchan en `0.0.0.0` por defecto para acceso desde la LAN.
+
+### Arranque automático con systemctl
+
+Al lanzar un modelo con `Enter` (o con `--model`), la TUI guarda el comando, el
+directorio y el entorno en `active-model.json` y configura
+`~/.config/systemd/user/ax-ia-model.service`. El servicio se habilita con
+`systemctl --user enable` y, como `loginctl enable-linger` está activo para el
+usuario, vuelve a arrancar solo después de un corte de luz o reinicio. Si el
+proceso muere, `Restart=on-failure` lo relanza en 5 segundos. No hace falta sudo.
+
+La TUI reconoce el servicio activo al abrirse: muestra su PID real, lee el log
+con `journalctl --user -u ax-ia-model.service -f` y `Ctrl+C` lo detiene con
+`systemctl --user stop`. Si lanzas otro modelo, se reescribe `active-model.json`
+y se hace `restart`, así que el cambio queda también para el próximo arranque.
+`--ensure-service` (ejecutado por `install.sh`) deja todo preparado sin matar un
+modelo que esté ocupando el puerto: lo habilita y lo arranca cuando está libre.
+
+Para lanzar solo en la sesión actual, usa `s` en la TUI o `--no-service` por CLI.
 
 ### Modelo Llama
 

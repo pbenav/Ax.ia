@@ -29,6 +29,9 @@ __pycache__/
 /outputs/
 **/outputs/
 
+# Estado local del servicio (se regenera con --ensure-service)
+/active-model.json
+
 # Sistema
 .DS_Store
 Thumbs.db

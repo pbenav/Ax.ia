@@ -576,6 +576,21 @@ step_service() {
     log "Servicio llama-server instalado y habilitado (detenido ahora)."
 }
 
+# --- Paso 7: servicio de usuario (arranque automático) -----------------------
+step_user_service() {
+    if (( PRINT )); then
+        printf 'loginctl enable-linger %q\n' "$TARGET_USER"
+        printf '%q %q/modelos-tui.py --ensure-service --base %q\n' "$PY_BASE" "$ROOT" "$ROOT"
+        return 0
+    fi
+    if ! command -v systemctl >/dev/null 2>&1 || ! systemctl --user list-units >/dev/null 2>&1; then
+        warn "systemctl --user no disponible; la TUI preparará el servicio al abrirse."
+        return 0
+    fi
+    "$PY_BASE" "$ROOT/modelos-tui.py" --ensure-service --base "$ROOT" \
+        || warn "No se pudo activar el servicio de usuario; se reintentará al abrir la TUI."
+}
+
 # --- Ejecución ---------------------------------------------------------------
 main() {
     if (( PRINT )); then
@@ -591,6 +606,7 @@ main() {
     (( DO_COMFY ))  && step_comfy
     (( DO_SPACE ))  && step_space
     (( DO_SERVICE )) && step_service
+    step_user_service
 
     if (( EUID == 0 )) && ! (( PRINT )); then
         chown -R "$TARGET_USER:$TARGET_GROUP" "$ROOT" "$COMFY_DIR" 2>/dev/null || true
