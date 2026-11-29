@@ -1045,7 +1045,10 @@ class App:
 
         def add(label: str, path: Path) -> None:
             try:
-                size = path.stat().st_size
+                if path.is_dir() and not path.is_symlink():
+                    size = self._dir_size(path)
+                else:
+                    size = path.stat().st_size
             except OSError:
                 size = 0
             targets.append((label, path, size))
@@ -1085,11 +1088,26 @@ class App:
             return
 
         total = sum(size for _, _, size in targets)
-        detalle = [f"Se borrará {model.name} ({fmt_size(total)}):"]
-        detalle += [f"  {label}: {path.name}" for label, path, _ in targets]
-        detalle.append("No se puede deshacer.")
-        self.modal("Eliminar modelo", detalle)
-        if not self.confirm(f"¿Eliminar {model.name}?"):
+        detalle = [
+            f"Vas a ELIMINAR {model.name} y liberar unos {fmt_size(total)}.",
+            "Archivos que se borrarán:",
+        ]
+        detalle += [f"  · {label}: {path.name}" for label, path, _ in targets]
+        detalle += [
+            " Esta acción NO se puede deshacer.",
+            " Pulsa x para continuar con el borrado.",
+        ]
+        clave = self.modal(
+            "ELIMINAR MODELO", detalle,
+            footer=" x = CONTINUAR   |   cualquier otra tecla = CANCELAR ",
+        )
+        if clave not in (ord("x"), ord("X")):
+            self.msg = "Borrado cancelado (no pulsaste x)"
+            return
+        if not self.confirm(
+            f"¿Borrar {model.name} de forma definitiva?",
+            title="CONFIRMACIÓN FINAL · NO SE PUEDE DESHACER",
+        ):
             self.msg = "Borrado cancelado"
             return
 
@@ -2249,6 +2267,19 @@ class App:
             self.put(std, 1, 1, "Terminal demasiado pequeña (mínimo 70x16).", self.color(5))
             std.refresh()
             return
+        if not self.models:
+            # Puede ocurrir tras eliminar el último modelo/SPACE con x.
+            self.put(std, 1, 1, " AX.IA  ·  sin modelos ", self.color(2, curses.A_BOLD))
+            self.put(
+                std, 3, 1,
+                "No hay modelos ni Spaces. Instala uno con install.sh.",
+                self.color(3),
+            )
+            if self.msg:
+                self.put(std, h - 3, 1, self.msg, self.color(5))
+            self.put(std, h - 2, 1, "q / Esc = salir   Ctrl+C = salir", self.color(1))
+            std.refresh()
+            return
 
         cfg = self.config_for(self.model)
         self.field_index = min(self.field_index, len(self.visible_fields()) - 1)
@@ -2374,12 +2405,12 @@ class App:
             )
             help_line = (
                 f"{log_key}  ↑↓=mover  Tab=panel  Enter=otro modelo  s=directo  "
-                "e=on/off  p=ver  ?=ayuda  q=salir"
+                "e=on/off  x=borrar  p=ver  ?=ayuda  q=salir"
             )
         else:
             help_line = (
                 "v=log  ↑↓=mover  Tab=panel  Enter=servicio  s=directo  "
-                "Espacio=cambia  e=on/off  p=ver  ?=ayuda  q=salir"
+                "Espacio=cambia  e=on/off  x=borrar  p=ver  ?=ayuda  q=salir"
             )
         if self.msg:
             self.put(std, h - 3, 1, self.msg, self.color(5))
@@ -2392,19 +2423,25 @@ class App:
 
     # -- modales ------------------------------------------------------------
 
-    def confirm(self, label: str) -> bool:
+    def confirm(self, label: str, title: str | None = None) -> bool:
         """Pregunta de sí/no de una sola tecla: s=aceptar, cualquier otra=cancelar."""
         std = self.stdscr
         if std is None:
             return False
         h, w = std.getmaxyx()
         width = min(w - 2, max(60, len(label) + 24))
-        win = curses.newwin(3, width, max(0, h - 5), 1)
+        height = 5 if title else 3
+        win = curses.newwin(height, width, max(0, h - height - 2), 1)
         try:
             win.box()
         except curses.error:
             pass
-        self.put(win, 1, 1, f" {label} (s=terminar / otra tecla=cancelar)", self.color(3))
+        if title:
+            self.put(win, 0, 2, f" {title} ", self.color(5, curses.A_BOLD))
+            self.put(win, 1, 2, f" {label}", self.color(2, curses.A_BOLD))
+            self.put(win, 3, 2, " s = CONFIRMAR   |   cualquier otra tecla = CANCELAR ", self.color(3))
+        else:
+            self.put(win, 1, 1, f" {label} (s=terminar / otra tecla=cancelar)", self.color(3))
         win.refresh()
         try:
             while True:
@@ -2440,10 +2477,13 @@ class App:
         text = raw.decode("utf-8", "replace").strip() if raw else ""
         return text or default
 
-    def modal(self, title: str, lines: list[str]) -> None:
+    def modal(
+        self, title: str, lines: list[str],
+        footer: str = " Pulsa cualquier tecla para cerrar ",
+    ) -> int:
         std = self.stdscr
         if std is None:
-            return
+            return -1
         h, w = std.getmaxyx()
         width = min(w - 4, 110)
         height = min(h - 4, len(lines) + 4)
@@ -2455,9 +2495,10 @@ class App:
         self.put(win, 0, 2, f" {title} ", self.color(2, curses.A_BOLD))
         for i, line in enumerate(lines[: height - 2]):
             self.put(win, i + 1, 2, line)
-        self.put(win, height - 1, 2, " Pulsa cualquier tecla para cerrar ", self.color(1))
+        self.put(win, height - 1, 2, footer, self.color(1))
         win.refresh()
-        self.get_key(-1, screen=win)
+        key = self.get_key(-1, screen=win)
+        return key
 
     def show_help(self) -> None:
         self.modal("Ayuda", [
@@ -2480,6 +2521,7 @@ class App:
             "r ............ restablece los valores del perfil activo",
             "x / Supr ..... ELIMINA el modelo: GGUF, .incomplete, perfiles,",
             "               mmproj no compartidos y, si es Space, su carpeta.",
+            "               En el aviso: x=continuar; luego s=confirmar borrado.",
             "p ............ muestra el comando completo",
             "v ............ abre el visor de log activo/último (como Enter)",
             "i ............ instala dependencias del Space (pip)",
@@ -2640,11 +2682,20 @@ class App:
         confirmed_quit = False
         try:
             while True:
+                # Barato (solo consulta PIDs ya conocidos). La detección de
+                # servicios/procesos nuevos (systemctl + /proc, ~40 ms) NO se
+                # hace aquí: solo al arrancar y al iniciar/detener un modelo,
+                # en _confirm_stop_active(). Hacerlo por tecla dejaba el
+                # teclado con una latencia perceptible.
                 self._refresh_active_log()
-                self._adopt_systemd_session()
-                self._adopt_external_process()
                 self.render()
                 key = self.get_key(-1)
+                if (
+                    not self.models
+                    and key not in (ord("q"), 27, 3, curses.KEY_RESIZE)
+                ):
+                    self.msg = "No hay modelos: instala uno con install.sh (q=salir)"
+                    continue
                 if key in (ord("q"), 27):
                     # q y Esc piden confirmación; Ctrl+C sigue saliendo de golpe.
                     if self.confirm("¿Salir de Ax.ia?"):

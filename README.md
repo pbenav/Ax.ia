@@ -68,6 +68,9 @@ limpia y queda el mensaje `Fin de impresión` (guiño a Tron). `Ctrl+C` en el me
 sale sin confirmar; en el visor de log termina el proceso. Las flechas se
 reconstruyen aunque tu terminal envíe `ESC [ A` en vez de `ESC O A`, así que
 avanzan de uno en uno sin abrir el diálogo de salida ni quedar teclas encoladas.
+La comprobación de servicios y procesos (`systemctl` + `/proc`) se hace solo al
+arrancar y al iniciar o detener un modelo, no en cada pulsación: por eso el
+teclado responde sin la pausa que producía antes.
 
 ### Columnas del panel de modelos
 
@@ -78,8 +81,10 @@ avanzan de uno en uno sin abrir el diálogo de salida ni quedar teclas encoladas
 
 ### Eliminar un modelo
 
-`x` (o `Supr`) muestra primero un aviso con todo lo que se va a borrar y luego
-pide confirmación (`s`). Se elimina:
+`x` (o `Supr`, siempre visible en la barra inferior) muestra primero un aviso
+centrado con todo lo que se va a borrar: **pulsa `x` para continuar** o cualquier
+otra tecla para cancelar. Después aparece un diálogo rojo de *confirmación
+final*: **`s` = BORRAR AHORA**, cualquier otra tecla cancela. Se elimina:
 
 - el `models/<modelo>.gguf` y su descarga parada `<modelo>.gguf.incomplete`;
 - su entrada completa en `modelos.json` (todos sus perfiles);
