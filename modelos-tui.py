@@ -1148,7 +1148,9 @@ class App:
         )
 
         top = 3
-        body_h = h - top - 2
+        # Reserva tres líneas abajo: mensaje, ayuda y comando. Así un error
+        # nunca tapa la tecla v para volver al log.
+        body_h = h - top - 3
         left_w = min(48, max(30, w // 3))
         right_x = left_w + 1
         right_w = w - right_x
@@ -1228,11 +1230,20 @@ class App:
             if idx == current_row and self.pane == "options":
                 self.put(op, row + 1, 5, field.label, self.color(2, curses.A_BOLD))
 
-        help_line = (
-            "↑↓/j k=mover  Tab=panel  Enter=editar/lanzar  Espacio=cambiar  "
-            "e=activar/off  n/d=perfil  r=reset  p=ver  v=log  i=deps space  ?=ayuda  q=salir"
-        )
-        self.put(std, h - 2, 1, self.msg or help_line, self.color(5) if self.msg else self.color(1))
+        if self.active_log is not None:
+            log_key = "v=VOLVER AL LOG" if self._active_child_alive() else "v=VER ÚLTIMO LOG"
+            help_line = (
+                f"{log_key}  ↑↓=mover  Tab=panel  Enter=lanza  "
+                "e=on/off  p=ver  ?=ayuda  q=salir"
+            )
+        else:
+            help_line = (
+                "v=log  ↑↓=mover  Tab=panel  Enter=lanza  "
+                "Espacio=cambia  e=on/off  p=ver  ?=ayuda  q=salir"
+            )
+        if self.msg:
+            self.put(std, h - 3, 1, self.msg, self.color(5))
+        self.put(std, h - 2, 1, help_line, self.color(1))
         self.put(std, h - 1, 1, "CMD: " + (cmd or "(sin modelos)"), self.color(3))
         std.noutrefresh()
         ml.noutrefresh()
@@ -1472,7 +1483,7 @@ class App:
                     self.edit_current()
                 elif key == ord("p"):
                     self.show_preview()
-                elif key == ord("v"):
+                elif key in (ord("v"), ord("V")):
                     self.show_active_log()
                 elif key == ord("e"):
                     self.toggle_enabled()
